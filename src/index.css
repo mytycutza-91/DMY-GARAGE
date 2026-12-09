@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+html[data-theme="atelier"] {
+  --dmy-bg: #121822;
+  --dmy-sidebar: #0d131b;
+  --dmy-card: #1b2432;
+  --dmy-inset: #0e141d;
+  --dmy-glow-1: rgba(245, 158, 11, 0.12);
+  --dmy-glow-2: rgba(56, 189, 248, 0.08);
+}
+
+html[data-theme="warm"] {
+  --dmy-bg: #1a171d;
+  --dmy-sidebar: #131117;
+  --dmy-card: #24202a;
+  --dmy-inset: #151319;
+  --dmy-glow-1: rgba(245, 158, 11, 0.14);
+  --dmy-glow-2: rgba(251, 146, 60, 0.08);
+}
+
+html[data-theme="sage"] {
+  --dmy-bg: #111e1c;
+  --dmy-sidebar: #0c1514;
+  --dmy-card: #182826;
+  --dmy-inset: #0e1615;
+  --dmy-glow-1: rgba(16, 185, 129, 0.12);
+  --dmy-glow-2: rgba(245, 158, 11, 0.09);
+}
+
+html[data-theme="steel"] {
+  --dmy-bg: #181d24;
+  --dmy-sidebar: #12161c;
+  --dmy-card: #202731;
+  --dmy-inset: #13171e;
+  --dmy-glow-1: rgba(96, 165, 250, 0.1);
+  --dmy-glow-2: rgba(245, 158, 11, 0.1);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--dmy-bg);
+    color: #f4f4f5;
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.dmy-ambient-canvas {
+  background-color: var(--dmy-bg);
+  background-image:
+    radial-gradient(1000px 500px at 15% -10%, var(--dmy-glow-1), transparent 60%),
+    radial-gradient(800px 450px at 90% 5%, var(--dmy-glow-2), transparent 55%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.015) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+}
+
+.dmy-perf-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-sheet {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

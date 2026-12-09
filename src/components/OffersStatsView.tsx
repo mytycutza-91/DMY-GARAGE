@@ -1,0 +1,715 @@
+import { useDeferredValue, useMemo, useState, type ChangeEvent } from 'react';
+import {
+  CheckCircle2,
+  Clock,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { formatHoursMinutes, formatMoney, normalizeText } from '../data/catalog';
+import type {
+  GarageSettings,
+  SavedCustomWork,
+  SavedOffer,
+} from '../types/garage';
+import { exportGarageBackup, mergeGarageBackup } from '../utils/storage';
+
+interface OffersStatsViewProps {
+  offers: SavedOffer[];
+  onToggleAccepted: (id: string) => void;
+  onOpenOffer: (offer: SavedOffer) => void;
+  onDeleteOffer: (id: string) => void;
+  settings: GarageSettings;
+  onChangeSettings: (next: GarageSettings) => void;
+  customWorks: Record<string, SavedCustomWork>;
+  onDeleteCustomWork: (key: string) => void;
+  onAfterBackupImport: () => void;
+  onOpenBaseImport?: () => void;
+  onNotify: (msg: string) => void;
+}
+
+type PeriodFilter = 'all' | 'd' | 'w' | 'm' | 'pm' | 'y';
+type KindFilter = 'all' | 'of' | 'pt' | 'co';
+
+export function OffersStatsView({
+  offers,
+  onToggleAccepted,
+  onOpenOffer,
+  onDeleteOffer,
+  settings,
+  onChangeSettings,
+  customWorks,
+  onDeleteCustomWork,
+  onAfterBackupImport,
+  onOpenBaseImport,
+  onNotify,
+}: OffersStatsViewProps) {
+  const [period, setPeriod] = useState<PeriodFilter>('all');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [clientFilter, setClientFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearch = useDeferredValue(searchQuery);
+  const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+
+  const clientNames = useMemo(() => {
+    const map = new Map<string, string>();
+    offers.forEach((o) => {
+      const cli = (o.d.cli || '').trim();
+      if (cli) map.set(cli.toLowerCase(), cli);
+    });
+    return Array.from(map.values()).sort();
+  }, [offers]);
+
+  const filteredOffers = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m0 = now.getMonth();
+    const d0 = now.getDate();
+    let lo = 0;
+    let hi = Infinity;
+    if (period === 'd') {
+      lo = new Date(y, m0, d0).getTime();
+    } else if (period === 'w') {
+      const day = (now.getDay() + 6) % 7; // Monday = 0
+      lo = new Date(y, m0, d0 - day).getTime();
+    } else if (period === 'm') {
+      lo = new Date(y, m0, 1).getTime();
+    } else if (period === 'pm') {
+      lo = new Date(y, m0 - 1, 1).getTime();
+      hi = new Date(y, m0, 1).getTime();
+    } else if (period === 'y') {
+      lo = new Date(y, 0, 1).getTime();
+    }
+
+    const q = normalizeText(deferredSearch).trim();
+
+    return offers.filter((o) => {
+      const ts = o.ts || 0;
+      if (ts < lo || ts >= hi) return false;
+      if (kindFilter !== 'all' && o.d.kind !== kindFilter) return false;
+      if (
+        clientFilter &&
+        (o.d.cli || '').trim().toLowerCase() !== clientFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = normalizeText(
+          `${o.d.plate || ''} ${o.d.vin || ''} ${o.d.bm || ''} ${o.d.car || ''} ${o.d.cli || ''} ${(o.d.rows || []).map((r) => r.n).join(' ')} ${(o.d.lines || []).map((l) => l.n).join(' ')}`
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [offers, period, kindFilter, clientFilter, deferredSearch]);
+
+  const stats = useMemo(() => {
+    const labor = filteredOffers.filter((o) => o.d.kind === 'of');
+    const parts = filteredOffers.filter((o) => o.d.kind === 'pt');
+    const inspections = filteredOffers.filter((o) => o.d.kind === 'co');
+
+    const sumTot = (list: SavedOffer[]) =>
+      list.reduce((s, o) => s + (+o.d.t.tot || 0), 0);
+
+    const laborAcc = labor.filter((o) => o.acc);
+    const laborPend = labor.filter((o) => !o.acc);
+
+    const partsAcc = parts.filter((o) => o.acc);
+    const partsProfitAcc = partsAcc.reduce((s, o) => s + +(o.d.t.profit || 0), 0);
+
+    const inspPaid = inspections.filter((o) => o.d.paid);
+    const inspUnpaid = inspections.filter((o) => !o.d.paid);
+
+    const laborAcceptedHours = laborAcc.reduce(
+      (s, o) => s + (+(o.d.t.hc ?? o.d.t.work ?? 0) || 0),
+      0
+    );
+    const laborPendingHours = laborPend.reduce(
+      (s, o) => s + (+(o.d.t.hc ?? o.d.t.work ?? 0) || 0),
+      0
+    );
+    const acceptancePct =
+      labor.length > 0 ? Math.round((laborAcc.length / labor.length) * 100) : 0;
+
+    const totalAcceptedCount = laborAcc.length + partsAcc.length + inspPaid.length;
+    const totalAcceptedRevenue = sumTot(laborAcc) + sumTot(partsAcc) + sumTot(inspPaid);
+    const avgAcceptedTicket =
+      totalAcceptedCount > 0 ? totalAcceptedRevenue / totalAcceptedCount : 0;
+
+    // Top 5 works across filtered labor offers
+    const workCounts = new Map<string, { name: string; count: number; total: number }>();
+    laborAcc.forEach((o) => {
+      (o.d.rows || []).forEach((r) => {
+        const cleanName = r.n.replace(/\s*\([^)]*\)$/, '').trim();
+        const key = cleanName.toLowerCase();
+        const prev = workCounts.get(key) || { name: cleanName, count: 0, total: 0 };
+        workCounts.set(key, {
+          name: prev.name,
+          count: prev.count + 1,
+          total: prev.total + (+r.p || 0),
+        });
+      });
+    });
+    const topWorks = Array.from(workCounts.values())
+      .sort((a, b) => b.total - a.total || b.count - a.count)
+      .slice(0, 5);
+
+    return {
+      laborAccCount: laborAcc.length,
+      laborAccSum: sumTot(laborAcc),
+      laborPendCount: laborPend.length,
+      laborPendSum: sumTot(laborPend),
+      laborAcceptedHours,
+      laborPendingHours,
+      acceptancePct,
+      avgAcceptedTicket,
+      partsAccCount: partsAcc.length,
+      partsAccSum: sumTot(partsAcc),
+      partsProfitAcc,
+      inspPaidCount: inspPaid.length,
+      inspPaidSum: sumTot(inspPaid),
+      inspUnpaidCount: inspUnpaid.length,
+      inspUnpaidSum: sumTot(inspUnpaid),
+      totalAcceptedRevenue,
+      topWorks,
+    };
+  }, [filteredOffers]);
+
+  const handleExportCsv = () => {
+    if (filteredOffers.length === 0) {
+      onNotify('Nu există documente în filtrul curent pentru export.');
+      return;
+    }
+    const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = [
+      'Data',
+      'Tip',
+      'Nr. Auto',
+      'Vehicul',
+      'Client',
+      'Status',
+      'Ore Manopera',
+      'Total (lei)',
+      'Profit Piese (lei)',
+    ];
+    const rows = filteredOffers.map((o) => {
+      const kind =
+        o.d.kind === 'co'
+          ? 'Constatare'
+          : o.d.kind === 'pt'
+            ? 'Piese'
+            : 'Manopera';
+      const status =
+        o.d.kind === 'co'
+          ? o.d.paid
+            ? 'Achitata'
+            : 'Neachitata'
+          : o.acc
+            ? 'Acceptata'
+            : 'In asteptare';
+      const hours = o.d.kind === 'of' ? (o.d.t.hc ?? o.d.t.work ?? 0).toFixed(2) : '';
+      const profit = o.d.kind === 'pt' ? (o.d.t.profit ?? 0).toFixed(2) : '';
+      return [
+        esc(o.d.date),
+        esc(kind),
+        esc(o.d.plate || ''),
+        esc(o.d.bm || o.d.car || ''),
+        esc(o.d.cli || ''),
+        esc(status),
+        esc(hours),
+        esc((+o.d.t.tot || 0).toFixed(2)),
+        esc(profit),
+      ].join(';');
+    });
+    const csvContent = `\uFEFF${header.join(';')}\n${rows.join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dmy-situatie-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify('Situația filtrată a fost exportată în format Excel (CSV).');
+  };
+
+  const handleExportBackup = () => {
+    const json = exportGarageBackup();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dmy-garage-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify('Copie de siguranță exportată.');
+  };
+
+  const handleImportBackup = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = mergeGarageBackup(text, { overwriteSettings: true });
+      onAfterBackupImport();
+      onNotify(
+        `Import reușit: +${res.addedOffers} oferte, +${res.addedCars} mașini, +${res.addedWorks} lucrări.`
+      );
+    } catch {
+      onNotify('Fișierul selectat nu este o copie de siguranță validă.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const customWorkKeys = Object.keys(customWorks);
+
+  return (
+    <div className="space-y-6">
+      {/* Financial Analytics Summary */}
+      <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              Situație oferte, încasări și statistici
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Filtrează după perioadă, tip document sau client pentru a urmări rata de acceptare și profitul.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
+              {(
+                [
+                  ['d', 'Azi'],
+                  ['w', 'Săpt.'],
+                  ['m', 'Luna'],
+                  ['pm', 'Luna tr.'],
+                  ['y', 'An'],
+                  ['all', 'Tot'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPeriod(id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                    period === id
+                      ? 'bg-[#F59E0B] text-[#0A0B0D] font-semibold'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {clientNames.length > 0 && (
+              <select
+                value={clientFilter}
+                onChange={(e) => setClientFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white"
+              >
+                <option value="">Toți clienții</option>
+                {clientNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer"
+              title="Descarcă situația curentă pentru Excel"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <span>Export CSV</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-white/10 rounded-xl bg-[var(--dmy-inset)] divide-y sm:divide-y-0 sm:divide-x divide-white/10">
+          <div className="p-4 space-y-1">
+            <div className="text-xs text-zinc-400">Încasat / Acceptat total</div>
+            <div className="font-mono text-2xl font-bold text-[#F59E0B] tabular-nums">
+              {formatMoney(stats.totalAcceptedRevenue)} lei
+            </div>
+            <div className="text-[11px] text-zinc-400 font-mono">
+              Medie deviz: {formatMoney(stats.avgAcceptedTicket)} lei
+            </div>
+          </div>
+
+          <div className="p-4 space-y-1">
+            <div className="text-xs text-zinc-400">
+              Manoperă acceptată ({stats.laborAccCount}) · {stats.acceptancePct}% rată
+            </div>
+            <div className="font-mono text-xl font-semibold text-emerald-400 tabular-nums">
+              {stats.laborAccSum.toLocaleString('ro-RO')} lei
+            </div>
+            <div className="text-[11px] text-zinc-400 font-mono">
+              Ore facturate: {formatHoursMinutes(stats.laborAcceptedHours)} · Așteptare:{' '}
+              {stats.laborPendSum.toLocaleString('ro-RO')} lei
+            </div>
+          </div>
+
+          <div className="p-4 space-y-1">
+            <div className="text-xs text-zinc-400">
+              Piese acceptate ({stats.partsAccCount})
+            </div>
+            <div className="font-mono text-xl font-semibold text-white tabular-nums">
+              {formatMoney(stats.partsAccSum)} lei
+            </div>
+            <div className="text-[11px] text-emerald-400 font-mono">
+              Profit net adaos: +{formatMoney(stats.partsProfitAcc)} lei
+            </div>
+          </div>
+
+          <div className="p-4 space-y-1">
+            <div className="text-xs text-zinc-400">
+              Constatări achitate ({stats.inspPaidCount})
+            </div>
+            <div className="font-mono text-xl font-semibold text-white tabular-nums">
+              {stats.inspPaidSum.toLocaleString('ro-RO')} lei
+            </div>
+            <div className="text-[11px] text-zinc-500 font-mono">
+              Neachitate ({stats.inspUnpaidCount}): {stats.inspUnpaidSum.toLocaleString('ro-RO')} lei
+            </div>
+          </div>
+        </div>
+
+        {stats.topWorks.length > 0 && (
+          <div className="p-3.5 rounded-lg bg-[var(--dmy-inset)] border border-white/10 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+              Top lucrări din devizele acceptate (perioada filtrată)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+              {stats.topWorks.map((w) => (
+                <div
+                  key={w.name}
+                  className="px-3 py-2 rounded bg-[var(--dmy-card)] border border-white/10 flex flex-col justify-between gap-1"
+                >
+                  <span className="font-medium text-white truncate" title={w.name}>
+                    {w.name}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#F59E0B]">
+                    {w.count}× · {w.total.toLocaleString('ro-RO')} lei
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Saved Offers List */}
+      <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-base font-semibold text-white">
+            Oferte și constatări salvate ({filteredOffers.length})
+          </h3>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Caută nr., client, piesă..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#F59E0B]"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
+              {(
+                [
+                  ['all', 'Toate'],
+                  ['of', 'Manoperă'],
+                  ['pt', 'Piese'],
+                  ['co', 'Constatări'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setKindFilter(k)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                    kindFilter === k
+                      ? 'bg-white/15 text-white'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {filteredOffers.length === 0 ? (
+          <div className="py-10 text-center border border-dashed border-white/10 rounded-lg text-sm text-zinc-400">
+            Nu există oferte salvate în filtrul curent. Deschide previzualizarea unui deviz și apasă „Salvează”.
+          </div>
+        ) : (
+          <div className="divide-y divide-white/10 border border-white/10 rounded-lg bg-[var(--dmy-inset)]">
+            {filteredOffers.map((offer) => {
+              const kindLabel =
+                offer.d.kind === 'co'
+                  ? 'Constatare'
+                  : offer.d.kind === 'pt'
+                    ? 'Ofertă Piese'
+                    : 'Ofertă Manoperă';
+              const isConfirmed = offer.d.kind === 'co' ? !!offer.d.paid : !!offer.acc;
+
+              return (
+                <div
+                  key={offer.id}
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onOpenOffer(offer)}
+                    className="text-left space-y-1 flex-1 cursor-pointer"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                      <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
+                      <span>·</span>
+                      <span className="font-mono">{offer.d.date}</span>
+                      {offer.d.plate && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono text-zinc-200">{offer.d.plate}</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-sm font-semibold text-white">
+                      {offer.d.bm || offer.d.car || 'Vehicul nespecificat'}
+                      {offer.d.cli ? ` — ${offer.d.cli}` : ''}
+                    </div>
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-3 shrink-0">
+                    <span className="font-mono text-sm font-bold text-white tabular-nums">
+                      {offer.d.kind === 'pt'
+                        ? `${formatMoney(offer.d.t.tot)} lei`
+                        : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`}
+                    </span>
+
+                    {offer.d.kind !== 'co' && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleAccepted(offer.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
+                          isConfirmed
+                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
+                            : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30'
+                        }`}
+                      >
+                        {isConfirmed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Clock className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isConfirmed ? 'Acceptată' : 'Marchează acceptată'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenOffer(offer)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Deschide</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (armedDeleteId === offer.id) {
+                          onDeleteOffer(offer.id);
+                          setArmedDeleteId(null);
+                        } else {
+                          setArmedDeleteId(offer.id);
+                          window.setTimeout(() => setArmedDeleteId(null), 3000);
+                        }
+                      }}
+                      className={`px-2 py-1.5 text-xs rounded-md cursor-pointer ${
+                        armedDeleteId === offer.id
+                          ? 'bg-red-500/20 text-red-400 border border-red-500/40'
+                          : 'text-zinc-400 hover:text-white hover:bg-white/10'
+                      }`}
+                      aria-label="Șterge oferta"
+                    >
+                      {armedDeleteId === offer.id ? 'Șterge?' : <Trash2 className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Settings, Saved Custom Works & JSON Backup */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
+          <h3 className="text-base font-semibold text-white">Tarife atelier & timpi comuni</h3>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Tarif orar (lei/h)</label>
+              <input
+                type="number"
+                value={settings.rate}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, rate: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Tarif electric (lei/h)</label>
+              <input
+                type="number"
+                value={settings.rE}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, rE: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Minim manoperă (lei)</label>
+              <input
+                type="number"
+                value={settings.minLabor}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, minLabor: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Demontat roată (min)</label>
+              <input
+                type="number"
+                value={settings.sR}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, sR: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Tarif deplasare (lei/km)</label>
+              <input
+                type="number"
+                value={settings.pkm}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, pkm: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">TVA implicit (%)</label>
+              <input
+                type="number"
+                value={settings.vat}
+                onChange={(e) =>
+                  onChangeSettings({ ...settings, vat: parseFloat(e.target.value) || 0 })
+                }
+                className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+              />
+            </div>
+          </div>
+
+          <hr className="border-white/10" />
+
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold text-white">Copie de siguranță date</h4>
+            <p className="text-xs text-zinc-400">
+              Exportă ofertele, mașinile salvate, lucrările și producătorii într-un fișier JSON sau importă o copie fără a șterge datele existente.
+            </p>
+            <div className="flex flex-wrap gap-3 pt-1">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white hover:border-[#F59E0B] cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-[#F59E0B]" />
+                <span>Exportă datele (.json)</span>
+              </button>
+
+              <label className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white hover:border-[#F59E0B] cursor-pointer">
+                <Upload className="w-4 h-4 text-[#F59E0B]" />
+                <span>Importă fișier (.json)</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleImportBackup}
+                  className="hidden"
+                />
+              </label>
+
+              {onOpenBaseImport && (
+                <button
+                  type="button"
+                  onClick={onOpenBaseImport}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Import din aplicația de bază (Paste / .json)</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
+          <h3 className="text-base font-semibold text-white">
+            Lucrările mele personalizate ({customWorkKeys.length})
+          </h3>
+          {customWorkKeys.length === 0 ? (
+            <p className="text-xs text-zinc-400">
+              Lucrările adăugate manual în secțiunea Manoperă sunt salvate automat aici pentru refolosire rapidă.
+            </p>
+          ) : (
+            <div className="divide-y divide-white/10 border border-white/10 rounded-lg bg-[var(--dmy-inset)] max-h-64 overflow-y-auto">
+              {customWorkKeys.map((key) => {
+                const cw = customWorks[key];
+                return (
+                  <div
+                    key={key}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <span className="text-zinc-200">
+                      {cw.part}{' '}
+                      <span className="font-mono text-zinc-400">
+                        · {formatHoursMinutes(cw.h)}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCustomWork(key)}
+                      className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                      aria-label={`Șterge ${cw.part}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

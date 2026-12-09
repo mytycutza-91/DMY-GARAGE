@@ -1,0 +1,6 @@
+{
+  "name": "DMY Garage",
+  "description": "Atelier auto de precizie, diagnoză computerizată OEM, remapări ECU pe stand Dyno 4x4 și mecanică de performanță în București.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
