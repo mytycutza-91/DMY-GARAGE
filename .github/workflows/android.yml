@@ -24,12 +24,12 @@ jobs:
           java-version: 21
 
       - name: Instaleaza dependintele
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Instaleaza Capacitor
-        run: npm install @capacitor/core @capacitor/cli @capacitor/android
+        run: npm install @capacitor/core @capacitor/cli @capacitor/android --legacy-peer-deps
 
-      - name: Build aplicatie web
+      - name: Build aplicatie
         run: npm run build
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
