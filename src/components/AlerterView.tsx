@@ -1,12 +1,16 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellOff,
+  BellRing,
   CalendarClock,
   CheckCircle2,
   Clock,
+  Download,
   FileJson,
   Plus,
+  Send,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -19,15 +23,29 @@ import type {
 import { CarBrandBadge } from './GarageSvgIcons';
 import {
   buildWorkshopAlerts,
-  type ComputedAlertRow,
 } from '../utils/alerts';
+import {
+  getPhoneNotificationStatus,
+  isCapacitorNativeAndroid,
+  pushAlertsToPhoneBar,
+  requestPhoneNotificationPermission,
+  syncScheduledPhoneNotifications,
+  type PhoneNotifPermission,
+} from '../utils/notifications';
 
 export { buildWorkshopAlerts, countUrgentAlerts, type ComputedAlertRow } from '../utils/alerts';
+
+interface BeforeInstallPromptEvt extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 export function AlerterView({
   cars,
   offers,
   manualAlerts,
+  phoneNotifEnabled,
+  onChangePhoneNotifEnabled,
   onChangeManualAlerts,
   onSelectCar,
   onOpenImport,
@@ -36,6 +54,8 @@ export function AlerterView({
   cars: SavedCar[];
   offers: SavedOffer[];
   manualAlerts: CustomAlertItem[];
+  phoneNotifEnabled: boolean;
+  onChangePhoneNotifEnabled: (enabled: boolean) => void;
   onChangeManualAlerts: (next: CustomAlertItem[]) => void;
   onSelectCar: (car: SavedCar) => void;
   onOpenImport: () => void;
@@ -47,6 +67,27 @@ export function AlerterView({
   const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [category, setCategory] = useState<AlertCategory>('Service / Distribuție');
   const [note, setNote] = useState('');
+  const [permStatus, setPermStatus] = useState<PhoneNotifPermission>('default');
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [installEvt, setInstallEvt] = useState<BeforeInstallPromptEvt | null>(null);
+
+  useEffect(() => {
+    void getPhoneNotificationStatus().then(setPermStatus);
+  }, [phoneNotifEnabled]);
+
+  useEffect(() => {
+    const onPrompt = (e: Event) => {
+      e.preventDefault();
+      setInstallEvt(e as BeforeInstallPromptEvt);
+    };
+    const onInstalled = () => setInstallEvt(null);
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
 
   const allAlerts = useMemo(
     () => buildWorkshopAlerts(cars, offers, manualAlerts),
@@ -73,6 +114,60 @@ export function AlerterView({
     }
     return allAlerts.filter((r) => !r.manualItem?.done);
   }, [allAlerts, filter]);
+
+  const handleEnablePhoneNotifications = async () => {
+    setNotifBusy(true);
+    try {
+      const granted = await requestPhoneNotificationPermission();
+      const nextStatus = await getPhoneNotificationStatus();
+      setPermStatus(nextStatus);
+      if (!granted) {
+        onNotify(
+          nextStatus === 'denied'
+            ? 'Notificările sunt blocate din setările telefonului sau browserului.'
+            : 'Nu s-a acordat permisiunea pentru notificări.'
+        );
+        return;
+      }
+      onChangePhoneNotifEnabled(true);
+      await syncScheduledPhoneNotifications(allAlerts);
+      const res = await pushAlertsToPhoneBar(allAlerts, { force: true });
+      if (res.sent > 0) {
+        onNotify(`Notificări activate! (${res.sent} trimise în bara telefonului)`);
+      } else {
+        onNotify('Notificările în bara telefonului au fost activate.');
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleSendAlertsNow = async () => {
+    setNotifBusy(true);
+    try {
+      await syncScheduledPhoneNotifications(allAlerts);
+      const res = await pushAlertsToPhoneBar(allAlerts, { force: true });
+      if (res.sent > 0) {
+        onNotify(`Trimis în bara telefonului (${res.sent} notificări).`);
+      } else if (res.reason === 'permission') {
+        onNotify('Activează mai întâi permisiunea pentru notificări.');
+      } else {
+        onNotify('Browserul nu a putut afișa notificarea pe acest dispozitiv.');
+      }
+    } finally {
+      setNotifBusy(false);
+    }
+  };
+
+  const handleInstallPwa = async () => {
+    if (!installEvt) return;
+    await installEvt.prompt();
+    const { outcome } = await installEvt.userChoice;
+    if (outcome === 'accepted') {
+      setInstallEvt(null);
+      onNotify('Aplicația a fost instalată pe ecranul telefonului.');
+    }
+  };
 
   const handleAddManualAlert = () => {
     if (!title.trim()) {
@@ -106,6 +201,9 @@ export function AlerterView({
     onChangeManualAlerts(manualAlerts.filter((m) => m.id !== id));
     onNotify('Alertă ștearsă.');
   };
+
+  const isNative = isCapacitorNativeAndroid();
+  const notifActive = phoneNotifEnabled && permStatus === 'granted';
 
   return (
     <div className="space-y-6">
@@ -142,6 +240,102 @@ export function AlerterView({
             <FileJson className="w-3.5 h-3.5" />
             <span>Importă</span>
           </button>
+        </div>
+      </section>
+
+      {/* Phone Status Bar Notifications Card */}
+      <section
+        className={`rounded-xl p-4 sm:p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+          notifActive
+            ? 'bg-emerald-500/10 border-emerald-500/30'
+            : 'bg-[var(--dmy-card)] border-amber-500/30'
+        }`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`p-2.5 rounded-lg shrink-0 ${
+              notifActive
+                ? 'bg-emerald-500/20 text-emerald-300'
+                : 'bg-[#F59E0B]/15 text-[#F59E0B]'
+            }`}
+          >
+            {notifActive ? (
+              <BellRing className="w-5 h-5" />
+            ) : (
+              <Bell className="w-5 h-5" />
+            )}
+          </div>
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">
+                Notificări directe în bara de notificări a telefonului
+              </h2>
+              {notifActive && (
+                <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 rounded">
+                  Activ
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-zinc-300">
+              {permStatus === 'unsupported'
+                ? 'Pe acest browser desktop/preview notificările de sistem nu sunt disponibile; pe telefonul Android (APK sau Chrome) vor apărea în bara de sus.'
+                : permStatus === 'denied'
+                  ? 'Permisiunea este blocată din setările telefonului/browserului. Activeaz-o din Setări → Aplicații / Notificări → DMY Garage.'
+                  : notifActive
+                    ? isNative
+                      ? 'Primești alertele urgente și programările la ora 09:00 direct în bara Android, chiar și când aplicația este închisă.'
+                      : 'Alertele urgente ITP, RCA, Rovinietă, Service și Distribuție apar direct în bara de notificări a telefonului.'
+                    : 'Activează notificările pentru a primi termenele ITP, RCA, Rovinietă și Service direct în bara de sus a telefonului.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {installEvt && !isNative && (
+            <button
+              type="button"
+              onClick={handleInstallPwa}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[var(--dmy-inset)] text-zinc-200 border border-white/15 rounded-md hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <span>Instalează pe telefon</span>
+            </button>
+          )}
+
+          {!notifActive ? (
+            <button
+              type="button"
+              disabled={notifBusy || permStatus === 'unsupported'}
+              onClick={handleEnablePhoneNotifications}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              <BellRing className="w-4 h-4" />
+              <span>{notifBusy ? 'Se activează...' : 'Activează notificări telefon'}</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                disabled={notifBusy}
+                onClick={handleSendAlertsNow}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-500 text-[#0A0B0D] rounded-md hover:bg-emerald-400 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Trimite alertele acum</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangePhoneNotifEnabled(false);
+                  onNotify('Notificările în bara telefonului au fost oprite.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[var(--dmy-inset)] text-zinc-300 border border-white/15 rounded-md hover:border-red-400 hover:text-red-300 cursor-pointer whitespace-nowrap"
+              >
+                <BellOff className="w-3.5 h-3.5" />
+                <span>Oprește</span>
+              </button>
+            </>
+          )}
         </div>
       </section>
 

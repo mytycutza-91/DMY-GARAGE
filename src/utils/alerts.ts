@@ -7,23 +7,56 @@ export interface ComputedAlertRow {
   title: string;
   subtitle: string;
   dueLabel: string;
+  dueIsoDate?: string;
   sortScore: number; // smaller = more urgent
   car?: SavedCar;
   manualItem?: CustomAlertItem;
 }
 
-function daysUntilDate(isoDate?: string): number | null {
-  if (!isoDate) return null;
-  let targetMs = NaN;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) {
-    targetMs = new Date(`${isoDate}T00:00:00`).getTime();
-  } else if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(isoDate)) {
-    const [d, m, y] = isoDate.split('.');
-    targetMs = new Date(`${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T00:00:00`).getTime();
+function toIsoDate(val?: string): string | undefined {
+  if (!val) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
+  if (/^\d{1,2}\.\d{1,2}\.\d{4}$/.test(val)) {
+    const [d, m, y] = val.split('.');
+    return `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
   }
+  return undefined;
+}
+
+function daysUntilDate(isoDate?: string): number | null {
+  const iso = toIsoDate(isoDate);
+  if (!iso) return null;
+  const targetMs = new Date(`${iso}T00:00:00`).getTime();
   if (Number.isNaN(targetMs)) return null;
   const todayMs = new Date(new Date().toDateString()).getTime();
   return Math.round((targetMs - todayMs) / 864e5);
+}
+
+function addMonthsToIsoDate(isoDate: string | undefined, monthsStr: string | undefined): string | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const months = Number(monthsStr);
+  if (!Number.isFinite(months) || months <= 0) return null;
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const target = new Date(y, m - 1 + Math.round(months), 1);
+  const lastDayOfTargetMonth = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+  const clampedDay = Math.min(d, lastDayOfTargetMonth);
+  const yy = target.getFullYear();
+  const mm = String(target.getMonth() + 1).padStart(2, '0');
+  const dd = String(clampedDay).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function formatIsoToRo(isoDate: string): string {
+  const parts = isoDate.split('-');
+  return parts.length === 3 ? `${parts[2]}.${parts[1]}.${parts[0]}` : isoDate;
+}
+
+function formatMonthsLabel(months: number): string {
+  if (months >= 12 && months % 12 === 0) {
+    const years = months / 12;
+    return years === 1 ? '1 an' : `${years} ani`;
+  }
+  return months === 1 ? '1 lună' : `${months} luni`;
 }
 
 export function buildWorkshopAlerts(
@@ -55,6 +88,7 @@ export function buildWorkshopAlerts(
             : days === 0
               ? `Expiră AZI (${dateVal})`
               : `În ${days} zile (${dateVal})`,
+        dueIsoDate: toIsoDate(dateVal),
         sortScore: days,
         car,
       });
@@ -82,11 +116,39 @@ export function buildWorkshopAlerts(
       });
     };
 
+    const pushTimeIntervalAlert = (label: string, lastDate?: string, intervalMonths?: string) => {
+      const dueIso = addMonthsToIsoDate(lastDate, intervalMonths);
+      if (!dueIso || !lastDate) return;
+      const days = daysUntilDate(dueIso);
+      if (days === null) return;
+      const months = Math.round(Number(intervalMonths));
+      const severity: 'danger' | 'warn' | 'ok' =
+        days < 0 ? 'danger' : days <= 30 ? 'warn' : 'ok';
+      rows.push({
+        id: `car_tm_${car.id}_${label}`,
+        source: 'auto_car',
+        severity,
+        title: `${label} (timp) — ${carTag}`,
+        subtitle: `Ultimul la ${formatIsoToRo(lastDate)} · Interval ${formatMonthsLabel(months)}`,
+        dueLabel:
+          days < 0
+            ? `Depășit de ${-days} zile (${formatIsoToRo(dueIso)})`
+            : days === 0
+              ? `Scadent AZI (${formatIsoToRo(dueIso)})`
+              : `În ${days} zile (${formatIsoToRo(dueIso)})`,
+        dueIsoDate: dueIso,
+        sortScore: days,
+        car,
+      });
+    };
+
     pushDateAlert('ITP', x.itp);
     pushDateAlert('RCA', x.rca);
     pushDateAlert('Rovinietă', x.rov);
     pushKmAlert('Revizie service', x.svcK, x.svcI);
+    pushTimeIntervalAlert('Revizie service', x.svcD, x.svcM);
     pushKmAlert('Distribuție', x.disK, x.disI);
+    pushTimeIntervalAlert('Distribuție', x.disD, x.disM);
   });
 
   offers
@@ -105,6 +167,7 @@ export function buildWorkshopAlerts(
             dExp < 0
               ? `Valabilitate expirată de ${-dExp} zile`
               : `Expiră în ${dExp} zile`,
+          dueIsoDate: toIsoDate(of.d.exp),
           sortScore: dExp,
         });
       }
@@ -134,6 +197,7 @@ export function buildWorkshopAlerts(
               ? `Termen AZI (${m.dueDate})`
               : `În ${days} zile (${m.dueDate})`
           : m.dueDate || 'Fără termen fix',
+      dueIsoDate: m.done ? undefined : toIsoDate(m.dueDate),
       sortScore: m.done ? 99999 : days ?? 60,
       manualItem: m,
     });

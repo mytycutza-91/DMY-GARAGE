@@ -88,15 +88,19 @@ export interface GarageSettings {
   cpr: number;
   vat: number;
   cp: Record<string, number>;
+  allowBackdateEntry?: boolean;
+  hideBackdateSetting?: boolean;
 }
 
 export interface CarTracking {
   svcD?: string;
   svcK?: string;
   svcI?: string;
+  svcM?: string;
   disD?: string;
   disK?: string;
   disI?: string;
+  disM?: string;
   itp?: string;
   rca?: string;
   rov?: string;
@@ -298,6 +302,8 @@ export interface SavedOffer {
   ts: number;
   carId?: string | null;
   acc?: boolean;
+  accAt?: number;
+  paidAt?: number;
   used?: boolean;
   usedK?: string[];
   d: OfferDocument;

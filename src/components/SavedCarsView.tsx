@@ -64,11 +64,32 @@ function getCarAlerts(car: SavedCar): AlertBadge[] {
     });
   };
 
+  const checkTimeInterval = (name: string, lastDate?: string, monthsStr?: string) => {
+    if (!lastDate || !/^\d{4}-\d{2}-\d{2}$/.test(lastDate)) return;
+    const months = Number(monthsStr);
+    if (!Number.isFinite(months) || months <= 0) return;
+    const [y, m, d] = lastDate.split('-').map(Number);
+    const target = new Date(y, m - 1 + Math.round(months), 1);
+    const lastDay = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
+    const dueIso = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(Math.min(d, lastDay)).padStart(2, '0')}`;
+    const days = daysUntil(dueIso);
+    if (days === null) return;
+    alerts.push({
+      label:
+        days < 0
+          ? `${name} (timp) depășit de ${-days} zile`
+          : `${name} (timp) în ${days} zile`,
+      severity: days < 0 ? 'danger' : days <= 30 ? 'warn' : 'ok',
+    });
+  };
+
   checkDate('ITP', x.itp);
   checkDate('RCA', x.rca);
   checkDate('Rovinietă', x.rov);
   checkKm('Service', x.svcK, x.svcI);
+  checkTimeInterval('Service', x.svcD, x.svcM);
   checkKm('Distribuție', x.disK, x.disI);
+  checkTimeInterval('Distribuție', x.disD, x.disM);
   return alerts;
 }
 
@@ -355,7 +376,7 @@ export function SavedCarsView({
 
             {editingCar.mine && (
               <div className="space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">Data ultimului service</label>
                     <input
@@ -385,9 +406,21 @@ export function SavedCarsView({
                       className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Interval service (luni)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editingCar.x.svcM || ''}
+                      onChange={(e) => handleTrackingChange('svcM', e.target.value)}
+                      placeholder="12"
+                      title="Ex: 12 luni = 1 an, 24 luni = 2 ani"
+                      className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+                    />
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">Data montare distribuție</label>
                     <input
@@ -414,6 +447,18 @@ export function SavedCarsView({
                       value={editingCar.x.disI || ''}
                       onChange={(e) => handleTrackingChange('disI', e.target.value)}
                       placeholder="120000"
+                      className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-zinc-400 mb-1">Interval distribuție (luni)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={editingCar.x.disM || ''}
+                      onChange={(e) => handleTrackingChange('disM', e.target.value)}
+                      placeholder="60"
+                      title="Ex: 60 luni = 5 ani, 48 luni = 4 ani"
                       className="w-full px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white"
                     />
                   </div>

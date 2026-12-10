@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0F172A"/>
+  <polygon points="256,42 442,149 442,363 256,470 70,363 70,149" fill="#1E293B" stroke="#F59E0B" stroke-width="24" stroke-linejoin="round"/>
+  <path d="M332 144 L368 180 L236 312 L168 336 L192 268 Z" fill="#F59E0B" opacity="0.22"/>
+  <text x="256" y="294" text-anchor="middle" fill="#FFFFFF" font-size="122" font-weight="900" font-family="Arial, Helvetica, sans-serif" letter-spacing="4">DMY</text>
+  <rect x="166" y="328" width="180" height="14" rx="7" fill="#F59E0B"/>
+</svg>

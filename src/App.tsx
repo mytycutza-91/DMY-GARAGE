@@ -21,6 +21,7 @@ import {
   WHEEL_LABELS,
   calcLaborQuote,
   calcPartsQuote,
+  formatDateRo,
   getVehicleFullName,
   getVehicleShortName,
   itemUnits,
@@ -68,7 +69,18 @@ import {
   saveSettings,
   seedInitialBackupOnce,
 } from './utils/storage';
-import { countUrgentAlerts } from './utils/alerts';
+import { buildWorkshopAlerts } from './utils/alerts';
+import {
+  getPayableKeysForInspection,
+  getVehiclePaidInspections,
+} from './utils/inspections';
+import {
+  loadPhoneNotifEnabled,
+  pushAlertsToPhoneBar,
+  savePhoneNotifEnabled,
+  syncScheduledPhoneNotifications,
+} from './utils/notifications';
+import { getAcceptedLockInfo } from './utils/offerLock';
 import { VehiclePanel } from './components/VehiclePanel';
 import { LaborBuilder } from './components/LaborBuilder';
 import { CarBrandBadge } from './components/GarageSvgIcons';
@@ -161,6 +173,7 @@ export default function App() {
   const [manualAlerts, setManualAlerts] = useState<CustomAlertItem[]>(loadAlerts);
   const [customObd, setCustomObd] = useState<CustomObdCode[]>(loadCustomObd);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [phoneNotifEnabled, setPhoneNotifEnabled] = useState<boolean>(loadPhoneNotifEnabled);
   const [themeMood, setThemeMood] = useState<ThemeMood>(() => {
     try {
       const saved = window.localStorage.getItem('dmy_theme_mood') as ThemeMood | null;
@@ -179,10 +192,42 @@ export default function App() {
     }
   }, [themeMood]);
 
-  const urgentAlertCount = useMemo(
-    () => countUrgentAlerts(savedCars, savedOffers, manualAlerts),
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('tab') === 'alerter') {
+      setSection('alerter');
+    }
+    const onSwMessage = (ev: MessageEvent) => {
+      if (ev.data && ev.data.type === 'OPEN_ALERTER') {
+        setSection('alerter');
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+      return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    }
+    return undefined;
+  }, []);
+
+  const computedAlerts = useMemo(
+    () => buildWorkshopAlerts(savedCars, savedOffers, manualAlerts),
     [savedCars, savedOffers, manualAlerts]
   );
+
+  const urgentAlertCount = useMemo(
+    () =>
+      computedAlerts.filter(
+        (r) => !r.manualItem?.done && (r.severity === 'danger' || r.severity === 'warn')
+      ).length,
+    [computedAlerts]
+  );
+
+  useEffect(() => {
+    if (!phoneNotifEnabled) return;
+    void pushAlertsToPhoneBar(computedAlerts);
+    void syncScheduledPhoneNotifications(computedAlerts);
+  }, [phoneNotifEnabled, computedAlerts]);
 
   // Active vehicle state
   const [vehicle, setVehicle] = useState<VehicleForm>(DEFAULT_VEHICLE);
@@ -428,44 +473,20 @@ export default function App() {
     }
 
     // Default: Labor ('manopera')
-    const p = normalizePlateOrVin(vehicle.plate);
-    const v = normalizePlateOrVin(vehicle.vin);
-    const dedList: { key: string; date: string; price: number; n: string }[] = [];
-    if (p || v) {
-      savedOffers
-        .filter(
-          (o) =>
-            o.d.kind === 'co' &&
-            o.d.paid &&
-            !o.used &&
-            ((p && normalizePlateOrVin(o.d.plate) === p) ||
-              (v && normalizePlateOrVin(o.d.vin) === v))
-        )
-        .forEach((o) => {
-          const factor = o.d.t?.dsc && o.d.t.dp ? 1 - o.d.t.dp / 100 : 1;
-          if ((o.d.price || 0) > 0 || !o.d.chkp?.length) {
-            if (deductedKeys[o.id]) {
-              dedList.push({
-                key: o.id,
-                date: o.d.date,
-                price: Math.round((o.d.price || 0) * factor),
-                n: 'Constatare de bază',
-              });
-            }
-          }
-          (o.d.chkp || []).forEach((chk) => {
-            const k = `${o.id}|${chk.n}`;
-            if (chk.p > 0 && deductedKeys[k]) {
-              dedList.push({
-                key: k,
-                date: o.d.date,
-                price: Math.round(chk.p * factor),
-                n: chk.n,
-              });
-            }
-          });
-        });
-    }
+    const { available: availableInspections } = getVehiclePaidInspections(
+      savedOffers,
+      vehicle.plate,
+      vehicle.vin,
+      activeCarId
+    );
+    const dedList = availableInspections
+      .filter((item) => Boolean(deductedKeys[item.key]))
+      .map((item) => ({
+        key: item.key,
+        date: item.date,
+        price: item.price,
+        n: item.label,
+      }));
 
     const dedSum = dedList.reduce((s, d) => s + d.price, 0);
     const calc = calcLaborQuote({
@@ -535,46 +556,68 @@ export default function App() {
     setPreviewOfferId(null);
   };
 
-  const handleSaveOfferFromPreview = () => {
+  const handleSaveOfferFromPreview = (options?: {
+    customIsoDate?: string;
+    markAccepted?: boolean;
+  }) => {
     if (!previewDoc) return;
     if (previewOfferId) {
       notify('Documentul este deja salvat.');
       return;
     }
 
+    const customIso = options?.customIsoDate?.trim();
+    const parsedCustomTs = customIso
+      ? new Date(`${customIso}T12:00:00`).getTime()
+      : NaN;
+    const offerTs = Number.isFinite(parsedCustomTs) ? parsedCustomTs : Date.now();
+    const formattedDate = customIso ? formatDateRo(customIso) : previewDoc.date;
+    const docToSave: OfferDocument = { ...previewDoc, date: formattedDate };
+
     const newId = String(Date.now());
+    const isMarkAccepted = docToSave.kind !== 'co' ? Boolean(options?.markAccepted) : false;
+    const isMarkPaid = docToSave.kind === 'co' ? Boolean(docToSave.paid) : false;
     const newOffer: SavedOffer = {
       id: newId,
-      ts: Date.now(),
+      ts: offerTs,
       carId: activeCarId,
-      acc: false,
-      d: previewDoc,
+      acc: isMarkAccepted,
+      accAt: isMarkAccepted ? Date.now() : undefined,
+      paidAt: isMarkPaid ? Date.now() : undefined,
+      d: docToSave,
     };
 
-    // Mark deducted inspections as used
+    // Mark deducted inspections as used (can only be deducted once)
     let updatedOffers = [newOffer, ...savedOffers];
-    if (previewDoc.dedKeys && previewDoc.dedKeys.length > 0) {
-      const usedSet = new Set(previewDoc.dedKeys);
+    if (docToSave.dedKeys && docToSave.dedKeys.length > 0) {
       updatedOffers = updatedOffers.map((o) => {
         if (o.d.kind !== 'co') return o;
-        const matched = previewDoc.dedKeys!.filter(
+        const matched = docToSave.dedKeys!.filter(
           (k) => k === o.id || k.startsWith(`${o.id}|`)
         );
         if (matched.length === 0) return o;
         const nextUsedK = Array.from(new Set([...(o.usedK || []), ...matched]));
+        const nextUsedSet = new Set(nextUsedK);
+        const payable = getPayableKeysForInspection(o);
+        const allPayableUsed =
+          payable.length > 0 && payable.every((opt) => nextUsedSet.has(opt.key));
         return {
           ...o,
           usedK: nextUsedK,
-          used: usedSet.has(o.id),
+          used: allPayableUsed || nextUsedSet.has(o.id),
         };
       });
     }
 
+    updatedOffers.sort((a, b) => (b.ts || 0) - (a.ts || 0));
     setSavedOffers(updatedOffers);
     saveOffers(updatedOffers);
+    setPreviewDoc(docToSave);
     setPreviewOfferId(newId);
     notify('Document salvat în istoricul ofertelor.');
     setVehicle(DEFAULT_VEHICLE);
+    setActiveCarId(null);
+    setDeductedKeys({});
     setItems([]);
     setParts([]);
     setConsumables([]);
@@ -583,18 +626,97 @@ export default function App() {
   };
 
   const handleToggleOfferAccepted = (id: string) => {
-    const next = savedOffers.map((o) =>
-      o.id === id ? { ...o, acc: !o.acc } : o
-    );
+    const target = savedOffers.find((o) => o.id === id);
+    if (!target) return;
+
+    if (target.acc && getAcceptedLockInfo(target).isLocked) {
+      notify('Operațiunea acceptată nu mai poate fi modificată după 72 de ore.');
+      return;
+    }
+
+    const next = savedOffers.map((o) => {
+      if (o.id !== id) return o;
+      const nextAcc = !o.acc;
+      return {
+        ...o,
+        acc: nextAcc,
+        accAt: nextAcc ? Date.now() : undefined,
+      };
+    });
+    setSavedOffers(next);
+    saveOffers(next);
+  };
+
+  const handleToggleInspectionPaid = (id: string) => {
+    const target = savedOffers.find((o) => o.id === id);
+    if (!target || target.d.kind !== 'co') return;
+
+    if (target.d.paid && getAcceptedLockInfo(target).isLocked) {
+      notify('Constatarea achitată nu mai poate fi modificată după 72 de ore.');
+      return;
+    }
+
+    const next = savedOffers.map((o) => {
+      if (o.id !== id || o.d.kind !== 'co') return o;
+      const nextPaid = !o.d.paid;
+      return {
+        ...o,
+        paidAt: nextPaid ? Date.now() : undefined,
+        d: { ...o.d, paid: nextPaid },
+      };
+    });
     setSavedOffers(next);
     saveOffers(next);
   };
 
   const handleDeleteOffer = (id: string) => {
-    const next = savedOffers.filter((o) => o.id !== id);
+    const deleted = savedOffers.find((o) => o.id === id);
+    if (deleted) {
+      const lock = getAcceptedLockInfo(deleted);
+      if (lock.isLocked) {
+        notify(
+          lock.statusLabel === 'Achitată'
+            ? 'Constatarea achitată nu mai poate fi ștearsă după 72 de ore.'
+            : 'Operațiunea acceptată nu mai poate fi ștearsă după 72 de ore.'
+        );
+        return;
+      }
+    }
+    let next = savedOffers.filter((o) => o.id !== id);
+    let reactivatedInspection = false;
+
+    const freedKeys = new Set<string>([
+      ...((deleted?.d?.dedKeys as string[] | undefined) || []),
+      ...((deleted?.d?.shownKeys as string[] | undefined) || []),
+    ]);
+
+    if (deleted?.d?.kind === 'of' && freedKeys.size > 0) {
+      next = next.map((o) => {
+        if (o.d.kind !== 'co') return o;
+        const hadKey =
+          (o.usedK || []).some((k) => freedKeys.has(k)) || freedKeys.has(o.id);
+        if (!hadKey) return o;
+        reactivatedInspection = true;
+        const remainingUsedK = (o.usedK || []).filter((k) => !freedKeys.has(k));
+        const remainingSet = new Set(remainingUsedK);
+        const payable = getPayableKeysForInspection(o);
+        const stillAllUsed =
+          payable.length > 0 && payable.every((opt) => remainingSet.has(opt.key));
+        return {
+          ...o,
+          usedK: remainingUsedK,
+          used: stillAllUsed,
+        };
+      });
+    }
+
     setSavedOffers(next);
     saveOffers(next);
-    notify('Document șters.');
+    notify(
+      reactivatedInspection
+        ? 'Ofertă ștearsă. Constatarea a redevenit activă pentru scădere.'
+        : 'Document șters.'
+    );
   };
 
   const handleReloadBackupData = () => {
@@ -868,6 +990,7 @@ export default function App() {
           {section === 'manopera' && (
             <LaborBuilder
               vehicle={vehicle}
+              activeCarId={activeCarId}
               items={items}
               onChangeItems={handleItemsChange}
               consumables={consumables}
@@ -968,6 +1091,7 @@ export default function App() {
               <OffersStatsView
                 offers={savedOffers}
                 onToggleAccepted={handleToggleOfferAccepted}
+                onToggleInspectionPaid={handleToggleInspectionPaid}
                 onOpenOffer={(offer) => {
                   setPreviewDoc(offer.d);
                   setPreviewOfferId(offer.id);
@@ -1028,6 +1152,11 @@ export default function App() {
                 cars={savedCars}
                 offers={savedOffers}
                 manualAlerts={manualAlerts}
+                phoneNotifEnabled={phoneNotifEnabled}
+                onChangePhoneNotifEnabled={(enabled) => {
+                  setPhoneNotifEnabled(enabled);
+                  savePhoneNotifEnabled(enabled);
+                }}
                 onChangeManualAlerts={(next) => {
                   setManualAlerts(next);
                   saveAlerts(next);
@@ -1046,6 +1175,15 @@ export default function App() {
           <DocumentModal
             doc={previewDoc}
             alreadySaved={!!previewOfferId}
+            acceptedLockInfo={
+              previewOfferId
+                ? (() => {
+                    const match = savedOffers.find((o) => o.id === previewOfferId);
+                    return match ? getAcceptedLockInfo(match) : undefined;
+                  })()
+                : undefined
+            }
+            allowBackdateEntry={Boolean(settings.allowBackdateEntry)}
             onClose={() => setPreviewDoc(null)}
             onSaveOffer={handleSaveOfferFromPreview}
           />

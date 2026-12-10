@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  EyeOff,
   FileSpreadsheet,
   FileText,
+  Lock,
   Printer,
   Search,
+  SlidersHorizontal,
   Trash2,
   Upload,
   X,
@@ -18,12 +21,14 @@ import type {
   SavedCustomWork,
   SavedOffer,
 } from '../types/garage';
+import { getAcceptedLockInfo } from '../utils/offerLock';
 import { exportGarageBackup, mergeGarageBackup } from '../utils/storage';
 import { DmyGarageLogo } from './DmyGarageLogo';
 
 interface OffersStatsViewProps {
   offers: SavedOffer[];
   onToggleAccepted: (id: string) => void;
+  onToggleInspectionPaid?: (id: string) => void;
   onOpenOffer: (offer: SavedOffer) => void;
   onDeleteOffer: (id: string) => void;
   settings: GarageSettings;
@@ -41,6 +46,7 @@ type KindFilter = 'all' | 'of' | 'pt' | 'co';
 export function OffersStatsView({
   offers,
   onToggleAccepted,
+  onToggleInspectionPaid,
   onOpenOffer,
   onDeleteOffer,
   settings,
@@ -58,6 +64,12 @@ export function OffersStatsView({
   const deferredSearch = useDeferredValue(searchQuery);
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
   const [showPdfReport, setShowPdfReport] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!showPdfReport) return;
@@ -496,6 +508,7 @@ export function OffersStatsView({
                     ? 'Ofertă Piese'
                     : 'Ofertă Manoperă';
               const isConfirmed = offer.d.kind === 'co' ? !!offer.d.paid : !!offer.acc;
+              const lockInfo = getAcceptedLockInfo(offer, nowMs);
 
               return (
                 <div
@@ -517,6 +530,32 @@ export function OffersStatsView({
                           <span className="font-mono text-zinc-200">{offer.d.plate}</span>
                         </>
                       )}
+                      {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
+                          Constatare −{offer.d.t.ded} lei
+                        </span>
+                      )}
+                      {offer.d.kind === 'co' && offer.used && (
+                        <span className="px-1.5 py-0.5 rounded bg-zinc-700/60 text-zinc-300 text-[10px] font-medium">
+                          Scăzută în manoperă
+                        </span>
+                      )}
+                      {lockInfo.isAccepted && (
+                        <span
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                            lockInfo.isLocked
+                              ? 'bg-zinc-700/70 text-zinc-300 border border-white/10'
+                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                          }`}
+                        >
+                          <Lock className="w-2.5 h-2.5" />
+                          <span>
+                            {lockInfo.isLocked
+                              ? 'Blocată (>72h)'
+                              : `Modificabilă încă ${lockInfo.remainingLabel}`}
+                          </span>
+                        </span>
+                      )}
                     </div>
                     <div className="text-sm font-semibold text-white">
                       {offer.d.bm || offer.d.car || 'Vehicul nespecificat'}
@@ -531,22 +570,71 @@ export function OffersStatsView({
                         : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`}
                     </span>
 
-                    {offer.d.kind !== 'co' && (
+                    {offer.d.kind === 'co' && onToggleInspectionPaid && (
                       <button
                         type="button"
-                        onClick={() => onToggleAccepted(offer.id)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors cursor-pointer ${
-                          isConfirmed
-                            ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
-                            : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30'
+                        onClick={() => onToggleInspectionPaid(offer.id)}
+                        title={
+                          lockInfo.isLocked
+                            ? 'Constatarea achitată nu mai poate fi modificată după 72 de ore'
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                          lockInfo.isLocked
+                            ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
+                            : isConfirmed
+                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
+                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
                         }`}
                       >
-                        {isConfirmed ? (
+                        {lockInfo.isLocked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : isConfirmed ? (
                           <CheckCircle2 className="w-3.5 h-3.5" />
                         ) : (
                           <Clock className="w-3.5 h-3.5" />
                         )}
-                        <span>{isConfirmed ? 'Acceptată' : 'Marchează acceptată'}</span>
+                        <span>
+                          {lockInfo.isLocked
+                            ? 'Achitată (blocată)'
+                            : isConfirmed
+                              ? 'Achitată'
+                              : 'Marchează achitată'}
+                        </span>
+                      </button>
+                    )}
+
+                    {offer.d.kind !== 'co' && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleAccepted(offer.id)}
+                        title={
+                          lockInfo.isLocked
+                            ? 'Operațiunea acceptată nu mai poate fi modificată după 72 de ore'
+                            : undefined
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                          lockInfo.isLocked
+                            ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
+                            : isConfirmed
+                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
+                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
+                        }`}
+                      >
+                        {lockInfo.isLocked ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : isConfirmed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <Clock className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {lockInfo.isLocked
+                            ? 'Acceptată (blocată)'
+                            : isConfirmed
+                              ? 'Acceptată'
+                              : 'Marchează acceptată'}
+                        </span>
                       </button>
                     )}
 
@@ -562,6 +650,14 @@ export function OffersStatsView({
                     <button
                       type="button"
                       onClick={() => {
+                        if (lockInfo.isLocked) {
+                          onNotify(
+                            lockInfo.statusLabel === 'Achitată'
+                              ? 'Constatarea achitată nu mai poate fi ștearsă după 72 de ore.'
+                              : 'Operațiunea acceptată nu mai poate fi ștearsă după 72 de ore.'
+                          );
+                          return;
+                        }
                         if (armedDeleteId === offer.id) {
                           onDeleteOffer(offer.id);
                           setArmedDeleteId(null);
@@ -570,14 +666,31 @@ export function OffersStatsView({
                           window.setTimeout(() => setArmedDeleteId(null), 3000);
                         }
                       }}
-                      className={`px-2 py-1.5 text-xs rounded-md cursor-pointer ${
-                        armedDeleteId === offer.id
-                          ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-                          : 'text-zinc-400 hover:text-white hover:bg-white/10'
+                      className={`px-2 py-1.5 text-xs rounded-md ${
+                        lockInfo.isLocked
+                          ? 'text-zinc-600 cursor-not-allowed'
+                          : armedDeleteId === offer.id
+                            ? 'bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer'
+                            : 'text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer'
                       }`}
-                      aria-label="Șterge oferta"
+                      aria-label={
+                        lockInfo.isLocked
+                          ? 'Operațiune blocată după 72 de ore'
+                          : 'Șterge oferta'
+                      }
+                      title={
+                        lockInfo.isLocked
+                          ? 'Blocată: nu se poate șterge după 72 de ore'
+                          : 'Șterge oferta'
+                      }
                     >
-                      {armedDeleteId === offer.id ? 'Șterge?' : <Trash2 className="w-4 h-4" />}
+                      {lockInfo.isLocked ? (
+                        <Lock className="w-4 h-4" />
+                      ) : armedDeleteId === offer.id ? (
+                        'Șterge?'
+                      ) : (
+                        <Trash2 className="w-4 h-4" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -590,7 +703,27 @@ export function OffersStatsView({
       {/* Settings, Saved Custom Works & JSON Backup */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
-          <h3 className="text-base font-semibold text-white">Tarife atelier & timpi comuni</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-white">Tarife atelier & timpi comuni</h3>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({
+                  ...settings,
+                  hideBackdateSetting: !settings.hideBackdateSetting,
+                })
+              }
+              title={
+                settings.hideBackdateSetting
+                  ? 'Afișează opțiunea pentru lucrări din urmă'
+                  : 'Ascunde opțiunea pentru lucrări din urmă'
+              }
+              aria-label="Opțiuni suplimentare setări"
+              className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-white/5 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs text-zinc-400 mb-1">Tarif orar (lei/h)</label>
@@ -659,6 +792,36 @@ export function OffersStatsView({
               />
             </div>
           </div>
+
+          {!settings.hideBackdateSetting && (
+            <div className="flex items-start justify-between gap-3 pt-1">
+              <label className="flex items-start gap-2.5 text-xs text-zinc-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.allowBackdateEntry)}
+                  onChange={(e) =>
+                    onChangeSettings({ ...settings, allowBackdateEntry: e.target.checked })
+                  }
+                  className="accent-[#F59E0B] w-4 h-4 mt-0.5 shrink-0"
+                />
+                <span>
+                  Activează introducerea lucrărilor/pieselor din urmă (dată personalizată și confirmare rapidă la salvare)
+                </span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSettings({ ...settings, hideBackdateSetting: true })
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-zinc-400 hover:text-white rounded border border-white/10 hover:border-white/25 cursor-pointer shrink-0"
+                title="Ascunde această opțiune din setări"
+              >
+                <EyeOff className="w-3 h-3" />
+                <span>Ascunde</span>
+              </button>
+            </div>
+          )}
 
           <hr className="border-white/10" />
 

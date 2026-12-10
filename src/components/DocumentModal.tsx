@@ -1,23 +1,50 @@
-import { useEffect } from 'react';
-import { Check, Printer, Save, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Calendar, Check, Lock, Printer, Save, X } from 'lucide-react';
 import { formatDateRo, formatHoursMinutes, formatMoney } from '../data/catalog';
 import type { OfferDocument } from '../types/garage';
+import type { AcceptedLockInfo } from '../utils/offerLock';
 import { BodyTypeSvg, CarBrandBadge } from './GarageSvgIcons';
 import { DmyGarageLogo } from './DmyGarageLogo';
+
+export interface SaveOfferOptions {
+  customIsoDate?: string;
+  markAccepted?: boolean;
+}
 
 interface DocumentModalProps {
   doc: OfferDocument | null;
   alreadySaved: boolean;
+  acceptedLockInfo?: AcceptedLockInfo;
+  allowBackdateEntry?: boolean;
   onClose: () => void;
-  onSaveOffer: () => void;
+  onSaveOffer: (options?: SaveOfferOptions) => void;
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function DocumentModal({
   doc,
   alreadySaved,
+  acceptedLockInfo,
+  allowBackdateEntry = false,
   onClose,
   onSaveOffer,
 }: DocumentModalProps) {
+  const [customIsoDate, setCustomIsoDate] = useState<string>(getTodayIso);
+  const [markAccepted, setMarkAccepted] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!doc) return;
+    setCustomIsoDate(getTodayIso());
+    setMarkAccepted(false);
+  }, [doc]);
+
   useEffect(() => {
     if (!doc) return;
     const onKey = (e: KeyboardEvent) => {
@@ -46,8 +73,24 @@ export function DocumentModal({
     .filter(Boolean)
     .join(', ');
 
+  const displayedDate =
+    !alreadySaved && allowBackdateEntry && customIsoDate
+      ? formatDateRo(customIsoDate)
+      : doc.date;
+
+  const handleSave = () => {
+    onSaveOffer(
+      allowBackdateEntry
+        ? {
+            customIsoDate: customIsoDate || undefined,
+            markAccepted,
+          }
+        : undefined
+    );
+  };
+
   const handlePrintPdf = () => {
-    if (!alreadySaved) onSaveOffer();
+    if (!alreadySaved) handleSave();
     window.setTimeout(() => window.print(), 100);
   };
 
@@ -64,11 +107,29 @@ export function DocumentModal({
       >
         {/* Top Action Bar (hidden during print) */}
         <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[var(--dmy-card)] text-white border-b border-white/10">
-          <div className="text-sm font-semibold">Previzualizare document A4</div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-sm font-semibold">Previzualizare document A4</span>
+            {alreadySaved && acceptedLockInfo?.isAccepted && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-semibold ${
+                  acceptedLockInfo.isLocked
+                    ? 'bg-zinc-700/80 text-zinc-200 border border-white/15'
+                    : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                }`}
+              >
+                <Lock className="w-3 h-3" />
+                <span>
+                  {acceptedLockInfo.isLocked
+                    ? `${acceptedLockInfo.statusLabel} · blocată (>72h)`
+                    : `${acceptedLockInfo.statusLabel} · modificabilă încă ${acceptedLockInfo.remainingLabel}`}
+                </span>
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onSaveOffer}
+              onClick={handleSave}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border border-white/20 bg-white/5 hover:bg-white/10 cursor-pointer"
             >
               {alreadySaved ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
@@ -95,6 +156,34 @@ export function DocumentModal({
           </div>
         </div>
 
+        {/* Optional Backdate & Status Bar for Historical Entries */}
+        {!alreadySaved && allowBackdateEntry && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 bg-[var(--dmy-inset)] text-zinc-200 border-b border-white/10 text-xs">
+            <label className="inline-flex items-center gap-2">
+              <Calendar className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <span className="text-zinc-300">Data lucrării / ofertei:</span>
+              <input
+                type="date"
+                value={customIsoDate}
+                onChange={(e) => setCustomIsoDate(e.target.value)}
+                className="px-2.5 py-1 text-xs font-mono bg-[var(--dmy-card)] border border-white/20 rounded text-white focus:outline-none focus:border-[#F59E0B]"
+              />
+            </label>
+
+            {doc.kind !== 'co' && (
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={markAccepted}
+                  onChange={(e) => setMarkAccepted(e.target.checked)}
+                  className="accent-[#F59E0B] w-3.5 h-3.5"
+                />
+                <span>Marchează direct ca acceptată / efectuată</span>
+              </label>
+            )}
+          </div>
+        )}
+
         {/* Printable A4 Sheet */}
         <div className="p-6 sm:p-10 space-y-6">
           <div className="flex items-start justify-between gap-6 border-b-2 border-[#F59E0B] pb-5">
@@ -112,7 +201,7 @@ export function DocumentModal({
 
             <div className="text-right">
               <div className="text-sm font-bold tracking-wide text-zinc-900">{title}</div>
-              <div className="font-mono text-xs text-zinc-600 mt-1">{doc.date}</div>
+              <div className="font-mono text-xs text-zinc-600 mt-1">{displayedDate}</div>
               {doc.exp && doc.kind !== 'co' && (
                 <div className="text-[11px] text-zinc-500 mt-0.5">
                   Valabilă până la {formatDateRo(doc.exp)}

@@ -663,6 +663,8 @@ export function mergeGarageBackup(
           ? rawVat
           : toFiniteNumber(rs.vat, cur.vat),
       cp: normalizedCp,
+      allowBackdateEntry: Boolean(rs.allowBackdateEntry ?? cur.allowBackdateEntry),
+      hideBackdateSetting: Boolean(rs.hideBackdateSetting ?? cur.hideBackdateSetting),
     };
     saveSettings(merged);
     if (rawMarkup !== undefined && Number.isFinite(rawMarkup) && rawMarkup >= 0) {

@@ -38,10 +38,12 @@ import type {
   WorkItem,
 } from '../types/garage';
 import { CATALOG_CATEGORIES } from '../utils/storage';
+import { getVehiclePaidInspections } from '../utils/inspections';
 import { WheelChassisSvg } from './GarageSvgIcons';
 
 interface LaborBuilderProps {
   vehicle: VehicleForm;
+  activeCarId?: string | null;
   items: WorkItem[];
   onChangeItems: (next: WorkItem[]) => void;
   consumables: ConsumableItem[];
@@ -75,6 +77,7 @@ interface LaborBuilderProps {
 
 export function LaborBuilder({
   vehicle,
+  activeCarId,
   items,
   onChangeItems,
   consumables,
@@ -132,51 +135,11 @@ export function LaborBuilder({
     });
   };
 
-  // Matching paid inspections (Constatări) for this plate or VIN
-  const matchedPaidInspections = useMemo(() => {
-    const p = normalizePlateOrVin(vehicle.plate);
-    const v = normalizePlateOrVin(vehicle.vin);
-    if (!p && !v) return [];
-    const results: { key: string; label: string; date: string; price: number }[] = [];
-    savedOffers
-      .filter(
-        (o) =>
-          o.d.kind === 'co' &&
-          o.d.paid &&
-          !o.used &&
-          ((p && normalizePlateOrVin(o.d.plate) === p) ||
-            (v && normalizePlateOrVin(o.d.vin) === v))
-      )
-      .forEach((o) => {
-        const factor = o.d.t?.dsc && o.d.t.dp ? 1 - o.d.t.dp / 100 : 1;
-        const usedK = new Set(o.usedK || []);
-        if ((o.d.price || 0) > 0 || !o.d.chkp?.length) {
-          const k = o.id;
-          if (!usedK.has(k)) {
-            results.push({
-              key: k,
-              label: 'Constatare de bază',
-              date: o.d.date,
-              price: Math.round((o.d.price || 0) * factor),
-            });
-          }
-        }
-        (o.d.chkp || []).forEach((chk) => {
-          if (chk.p > 0) {
-            const k = `${o.id}|${chk.n}`;
-            if (!usedK.has(k)) {
-              results.push({
-                key: k,
-                label: chk.n,
-                date: o.d.date,
-                price: Math.round(chk.p * factor),
-              });
-            }
-          }
-        });
-      });
-    return results.filter((r) => r.price > 0);
-  }, [vehicle.plate, vehicle.vin, savedOffers]);
+  // Matching paid inspections (Constatări) for this plate, VIN, or carId
+  const { available: matchedPaidInspections, alreadyUsed: usedPaidInspections } = useMemo(
+    () => getVehiclePaidInspections(savedOffers, vehicle.plate, vehicle.vin, activeCarId),
+    [vehicle.plate, vehicle.vin, activeCarId, savedOffers]
+  );
 
   const deductionAmount = useMemo(
     () =>
@@ -628,6 +591,48 @@ export function LaborBuilder({
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
       {/* Left 8 columns: Catalog, Selected Works, Consumables & Extras */}
       <div className="xl:col-span-8 space-y-6">
+        {matchedPaidInspections.length > 0 && (
+          <section className="bg-[#F59E0B]/10 border border-[#F59E0B]/60 rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#F59E0B]">
+                Constatare achitată disponibilă pentru scădere (o singură dată)
+              </div>
+            </div>
+            <div className="space-y-2">
+              {matchedPaidInspections.map((item) => {
+                const checked = !!deductedKeys[item.key];
+                return (
+                  <label
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[var(--dmy-inset)] border border-white/10 text-xs text-zinc-100 cursor-pointer hover:border-[#F59E0B]/60"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => onToggleDeductKey(item.key)}
+                        className="accent-[#F59E0B] w-4 h-4"
+                      />
+                      <span>
+                        Scade {item.label} ({item.date})
+                      </span>
+                    </span>
+                    <span className="font-mono font-bold text-emerald-400">
+                      −{item.price} lei
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {matchedPaidInspections.length === 0 && usedPaidInspections.length > 0 && (
+          <div className="px-4 py-2.5 rounded-lg bg-[var(--dmy-card)] border border-white/10 text-xs text-zinc-400">
+            Constatarea achitată ({usedPaidInspections.map((u) => `${u.date} · ${u.price} lei`).join(', ')}) a fost deja scăzută pe o ofertă de manoperă anterioară. Dacă ștergi acea manoperă, constatarea redevine activă.
+          </div>
+        )}
+
         {/* Frequent Works Catalog (collapsible + smart live suggestions) */}
         <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
