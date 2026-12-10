@@ -306,8 +306,8 @@ export function OffersStatsView({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+            <div className="grid grid-cols-6 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
               {(
                 [
                   ['d', 'Azi'],
@@ -322,7 +322,7 @@ export function OffersStatsView({
                   key={id}
                   type="button"
                   onClick={() => setPeriod(id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  className={`px-1.5 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer text-center whitespace-nowrap ${
                     period === id
                       ? 'bg-[#F59E0B] text-[#0A0B0D] font-semibold'
                       : 'text-zinc-400 hover:text-white'
@@ -333,93 +333,95 @@ export function OffersStatsView({
               ))}
             </div>
 
-            {clientNames.length > 0 && (
-              <select
-                value={clientFilter}
-                onChange={(e) => setClientFilter(e.target.value)}
-                className="px-3 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white"
+            <div className="flex flex-wrap items-center gap-2">
+              {clientNames.length > 0 && (
+                <select
+                  value={clientFilter}
+                  onChange={(e) => setClientFilter(e.target.value)}
+                  className="flex-1 sm:flex-initial px-3 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white"
+                >
+                  <option value="">Toți clienții</option>
+                  {clientNames.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
+                title="Descarcă situația curentă pentru Excel"
               >
-                <option value="">Toți clienții</option>
-                {clientNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            )}
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#F59E0B]" />
+                <span>Export CSV</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer"
-              title="Descarcă situația curentă pentru Excel"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Export CSV</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (filteredOffers.length === 0) {
-                  onNotify('Nu există documente în filtrul curent pentru printare PDF.');
-                  return;
-                }
-                setShowPdfReport(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] cursor-pointer"
-              title="Previzualizează și printează / salvează situația în PDF (A4)"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Printează PDF</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (filteredOffers.length === 0) {
+                    onNotify('Nu există documente în filtrul curent pentru printare PDF.');
+                    return;
+                  }
+                  setShowPdfReport(true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] cursor-pointer whitespace-nowrap"
+                title="Previzualizează și printează / salvează situația în PDF (A4)"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Printează PDF</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 border border-white/10 rounded-xl bg-[var(--dmy-inset)] divide-y sm:divide-y-0 sm:divide-x divide-white/10">
-          <div className="p-4 space-y-1">
-            <div className="text-xs text-zinc-400">Încasat / Acceptat total</div>
-            <div className="font-mono text-2xl font-bold text-[#F59E0B] tabular-nums">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-white/10 border border-white/10 rounded-xl overflow-hidden">
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-zinc-400">Încasat / Acceptat total</div>
+            <div className="font-mono text-lg sm:text-2xl font-bold text-[#F59E0B] tabular-nums">
               {formatMoney(stats.totalAcceptedRevenue)} lei
             </div>
-            <div className="text-[11px] text-zinc-400 font-mono">
+            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono">
               Medie deviz: {formatMoney(stats.avgAcceptedTicket)} lei
             </div>
           </div>
 
-          <div className="p-4 space-y-1">
-            <div className="text-xs text-zinc-400">
-              Manoperă acceptată ({stats.laborAccCount}) · {stats.acceptancePct}% rată
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-zinc-400">
+              Manoperă ({stats.laborAccCount}) · {stats.acceptancePct}% rată
             </div>
-            <div className="font-mono text-xl font-semibold text-emerald-400 tabular-nums">
+            <div className="font-mono text-base sm:text-xl font-semibold text-emerald-400 tabular-nums">
               {stats.laborAccSum.toLocaleString('ro-RO')} lei
             </div>
-            <div className="text-[11px] text-zinc-400 font-mono">
-              Ore facturate: {formatHoursMinutes(stats.laborAcceptedHours)} · Așteptare:{' '}
+            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono">
+              Ore: {formatHoursMinutes(stats.laborAcceptedHours)} · Așt.:{' '}
               {stats.laborPendSum.toLocaleString('ro-RO')} lei
             </div>
           </div>
 
-          <div className="p-4 space-y-1">
-            <div className="text-xs text-zinc-400">
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-zinc-400">
               Piese acceptate ({stats.partsAccCount})
             </div>
-            <div className="font-mono text-xl font-semibold text-white tabular-nums">
+            <div className="font-mono text-base sm:text-xl font-semibold text-white tabular-nums">
               {formatMoney(stats.partsAccSum)} lei
             </div>
-            <div className="text-[11px] text-emerald-400 font-mono">
-              Profit net adaos: +{formatMoney(stats.partsProfitAcc)} lei
+            <div className="text-[10px] sm:text-[11px] text-emerald-400 font-mono">
+              Profit adaos: +{formatMoney(stats.partsProfitAcc)} lei
             </div>
           </div>
 
-          <div className="p-4 space-y-1">
-            <div className="text-xs text-zinc-400">
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-zinc-400">
               Constatări achitate ({stats.inspPaidCount})
             </div>
-            <div className="font-mono text-xl font-semibold text-white tabular-nums">
+            <div className="font-mono text-base sm:text-xl font-semibold text-white tabular-nums">
               {stats.inspPaidSum.toLocaleString('ro-RO')} lei
             </div>
-            <div className="text-[11px] text-zinc-500 font-mono">
+            <div className="text-[10px] sm:text-[11px] text-zinc-500 font-mono">
               Neachitate ({stats.inspUnpaidCount}): {stats.inspUnpaidSum.toLocaleString('ro-RO')} lei
             </div>
           </div>
@@ -430,7 +432,7 @@ export function OffersStatsView({
             <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
               Top lucrări din devizele acceptate (perioada filtrată)
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
               {stats.topWorks.map((w) => (
                 <div
                   key={w.name}
@@ -450,13 +452,13 @@ export function OffersStatsView({
       </section>
 
       {/* Saved Offers List */}
-      <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-4 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h3 className="text-base font-semibold text-white">
             Oferte și constatări salvate ({filteredOffers.length})
           </h3>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5">
             <div className="relative w-full sm:w-56">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -468,7 +470,7 @@ export function OffersStatsView({
               />
             </div>
 
-            <div className="flex items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
+            <div className="grid grid-cols-4 sm:flex items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
               {(
                 [
                   ['all', 'Toate'],
@@ -481,7 +483,7 @@ export function OffersStatsView({
                   key={k}
                   type="button"
                   onClick={() => setKindFilter(k)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                  className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md cursor-pointer text-center whitespace-nowrap ${
                     kindFilter === k
                       ? 'bg-white/15 text-white'
                       : 'text-zinc-400 hover:text-white'
@@ -510,64 +512,80 @@ export function OffersStatsView({
               const isConfirmed = offer.d.kind === 'co' ? !!offer.d.paid : !!offer.acc;
               const lockInfo = getAcceptedLockInfo(offer, nowMs);
 
+              const priceText =
+                offer.d.kind === 'pt'
+                  ? `${formatMoney(offer.d.t.tot)} lei`
+                  : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`;
+
               return (
                 <div
                   key={offer.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                 >
                   <button
                     type="button"
                     onClick={() => onOpenOffer(offer)}
-                    className="text-left space-y-1 flex-1 cursor-pointer"
+                    className="text-left space-y-1.5 flex-1 min-w-0 cursor-pointer"
                   >
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                      <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
-                      <span>·</span>
-                      <span className="font-mono">{offer.d.date}</span>
-                      {offer.d.plate && (
-                        <>
-                          <span>·</span>
-                          <span className="font-mono text-zinc-200">{offer.d.plate}</span>
-                        </>
-                      )}
-                      {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
-                          Constatare −{offer.d.t.ded} lei
-                        </span>
-                      )}
-                      {offer.d.kind === 'co' && offer.used && (
-                        <span className="px-1.5 py-0.5 rounded bg-zinc-700/60 text-zinc-300 text-[10px] font-medium">
-                          Scăzută în manoperă
-                        </span>
-                      )}
-                      {lockInfo.isAccepted && (
-                        <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                            lockInfo.isLocked
-                              ? 'bg-zinc-700/70 text-zinc-300 border border-white/10'
-                              : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                          }`}
-                        >
-                          <Lock className="w-2.5 h-2.5" />
-                          <span>
-                            {lockInfo.isLocked
-                              ? 'Blocată (>72h)'
-                              : `Modificabilă încă ${lockInfo.remainingLabel}`}
-                          </span>
-                        </span>
-                      )}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 min-w-0">
+                        <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
+                        <span>·</span>
+                        <span className="font-mono">{offer.d.date}</span>
+                        {offer.d.plate && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono text-zinc-200">{offer.d.plate}</span>
+                          </>
+                        )}
+                      </div>
+                      <span className="lg:hidden font-mono text-sm font-bold text-white tabular-nums shrink-0">
+                        {priceText}
+                      </span>
                     </div>
-                    <div className="text-sm font-semibold text-white">
+
+                    <div className="text-sm font-semibold text-white truncate">
                       {offer.d.bm || offer.d.car || 'Vehicul nespecificat'}
                       {offer.d.cli ? ` — ${offer.d.cli}` : ''}
                     </div>
+
+                    {((offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0) ||
+                      (offer.d.kind === 'co' && offer.used) ||
+                      lockInfo.isAccepted) && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
+                            Constatare −{offer.d.t.ded} lei
+                          </span>
+                        )}
+                        {offer.d.kind === 'co' && offer.used && (
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-700/60 text-zinc-300 text-[10px] font-medium">
+                            Scăzută în manoperă
+                          </span>
+                        )}
+                        {lockInfo.isAccepted && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                              lockInfo.isLocked
+                                ? 'bg-zinc-700/70 text-zinc-300 border border-white/10'
+                                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                            }`}
+                          >
+                            <Lock className="w-2.5 h-2.5" />
+                            <span>
+                              {lockInfo.isLocked
+                                ? 'Blocată (>72h)'
+                                : `Modificabilă încă ${lockInfo.remainingLabel}`}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </button>
 
-                  <div className="flex flex-wrap items-center gap-3 shrink-0">
-                    <span className="font-mono text-sm font-bold text-white tabular-nums">
-                      {offer.d.kind === 'pt'
-                        ? `${formatMoney(offer.d.t.tot)} lei`
-                        : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`}
+                  <div className="grid grid-cols-[1fr_auto_auto] sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+                    <span className="hidden lg:inline font-mono text-sm font-bold text-white tabular-nums mr-1">
+                      {priceText}
                     </span>
 
                     {offer.d.kind === 'co' && onToggleInspectionPaid && (
@@ -579,7 +597,7 @@ export function OffersStatsView({
                             ? 'Constatarea achitată nu mai poate fi modificată după 72 de ore'
                             : undefined
                         }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                           lockInfo.isLocked
                             ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
                             : isConfirmed
@@ -613,7 +631,7 @@ export function OffersStatsView({
                             ? 'Operațiunea acceptată nu mai poate fi modificată după 72 de ore'
                             : undefined
                         }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                           lockInfo.isLocked
                             ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
                             : isConfirmed
@@ -641,10 +659,11 @@ export function OffersStatsView({
                     <button
                       type="button"
                       onClick={() => onOpenOffer(offer)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
                     >
                       <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
-                      <span>Deschide / PDF</span>
+                      <span className="hidden sm:inline">Deschide / PDF</span>
+                      <span className="sm:hidden">PDF</span>
                     </button>
 
                     <button
@@ -1054,8 +1073,8 @@ export function OffersStatsView({
                 )}
 
                 {/* Filtered Documents Table */}
-                <div className="border border-zinc-200 rounded-lg overflow-hidden">
-                  <table className="w-full text-left border-collapse text-xs">
+                <div className="border border-zinc-200 rounded-lg overflow-x-auto">
+                  <table className="w-full min-w-[620px] text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-zinc-100 border-b border-zinc-200 text-zinc-600 uppercase text-[10px] tracking-wider">
                         <th className="py-2.5 px-3 font-semibold">#</th>

@@ -1,14 +1,14 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   Bell,
   Calculator,
   CarFront,
+  ChevronLeft,
   ClipboardCheck,
   FileText,
   Gauge,
-  Menu,
   Package,
   Palette,
   Undo2,
@@ -160,6 +160,7 @@ export default function App() {
   seedInitialBackupOnce();
   const [section, setSection] = useState<AppSection>('manopera');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const swipeTouchRef = useRef<{ x: number; y: number; fromRightEdge: boolean } | null>(null);
 
   // Persisted workshop state
   const [settings, setSettings] = useState<GarageSettings>(loadSettings);
@@ -737,8 +738,42 @@ export default function App() {
   const showVehiclePanel =
     section === 'manopera' || section === 'constatare' || section === 'piese';
 
+  const handleRootTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || typeof window === 'undefined') return;
+    const t = e.touches[0];
+    swipeTouchRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      fromRightEdge: t.clientX >= window.innerWidth - 56,
+    };
+  };
+
+  const handleRootTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeTouchRef.current;
+    swipeTouchRef.current = null;
+    if (!start || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+
+    // Swipe left from the right edge opens the hidden mobile menu
+    if (!mobileNavOpen && start.fromRightEdge && dx <= -32 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      setMobileNavOpen(true);
+      return;
+    }
+
+    // Swipe right closes the open mobile menu
+    if (mobileNavOpen && dx >= 40 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      setMobileNavOpen(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen dmy-ambient-canvas text-[#F4F4F5] flex">
+    <div
+      className="min-h-screen dmy-ambient-canvas text-[#F4F4F5] flex"
+      onTouchStart={handleRootTouchStart}
+      onTouchEnd={handleRootTouchEnd}
+    >
       {/* Desktop Left Sidebar */}
       <aside className="no-print hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-white/10 bg-[var(--dmy-sidebar)] sticky top-0 h-screen">
         <div className="h-16 px-5 flex items-center gap-3 border-b border-white/10">
@@ -855,119 +890,210 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
-        <header className="no-print sticky top-0 z-30 h-16 bg-[var(--dmy-bg)]/95 border-b border-white/10 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((prev) => !prev)}
-              aria-label="Deschide meniul"
-              className="lg:hidden p-2 rounded-md border border-white/15 text-zinc-200 hover:bg-white/5 cursor-pointer"
-            >
-              {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-            </button>
-            <div className="flex items-center gap-2 text-sm truncate">
-              <span className="font-display text-xl font-bold text-white lg:hidden">
-                DMY Garage
-              </span>
-              <span className="text-zinc-600 lg:hidden">/</span>
-              <h1 className="font-semibold text-white truncate">
-                {activeNavItem.label}
-              </h1>
+        <header className="no-print sticky top-0 z-30 bg-[var(--dmy-bg)]/95 backdrop-blur-sm border-b border-white/10 px-4 sm:px-6">
+          {/* Primary Header Row */}
+          <div className="h-14 lg:h-16 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <DmyGarageLogo size="md" className="lg:hidden" />
+              <div className="min-w-0">
+                <div className="text-sm sm:text-base font-bold tracking-tight text-white leading-tight whitespace-nowrap lg:hidden">
+                  DMY Garage
+                </div>
+                <h1 className="text-[11px] lg:text-base font-semibold text-[#F59E0B] lg:text-white leading-tight truncate">
+                  {activeNavItem.label}
+                </h1>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setSection('alerter')}
+                className={`relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap ${
+                  urgentAlertCount > 0
+                    ? 'bg-red-500/10 border-red-500/40 text-red-300 hover:bg-red-500/20'
+                    : 'bg-[var(--dmy-card)] border-white/15 text-zinc-300 hover:border-white/30'
+                }`}
+                title="Deschide Alerter Service & Scadențe"
+              >
+                <Bell className="w-3.5 h-3.5 text-[#F59E0B]" />
+                <span className="hidden sm:inline">Alerte</span>
+                {urgentAlertCount > 0 && (
+                  <span className="font-mono text-[11px] font-bold text-red-400">
+                    ({urgentAlertCount})
+                  </span>
+                )}
+              </button>
+
+              {undoStack.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-medium bg-[var(--dmy-card)] border border-white/15 rounded-md text-zinc-200 hover:border-white/30 cursor-pointer whitespace-nowrap"
+                  aria-label="Anulează ultima modificare"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Anulează</span>
+                </button>
+              )}
+
+              {showVehiclePanel && (
+                <button
+                  type="button"
+                  onClick={handleOpenPreview}
+                  className="hidden lg:inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Previzualizează PDF</span>
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSection('alerter')}
-              className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap ${
-                urgentAlertCount > 0
-                  ? 'bg-red-500/10 border-red-500/40 text-red-300 hover:bg-red-500/20'
-                  : 'bg-[var(--dmy-card)] border-white/15 text-zinc-300 hover:border-white/30'
-              }`}
-              title="Deschide Alerter Service & Scadențe"
-            >
-              <Bell className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span className="hidden sm:inline">Alerte</span>
-              {urgentAlertCount > 0 && (
-                <span className="font-mono text-[11px] font-bold text-red-400">
-                  ({urgentAlertCount})
-                </span>
-              )}
-            </button>
-
-            {undoStack.length > 0 && (
-              <button
-                type="button"
-                onClick={handleUndo}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[var(--dmy-card)] border border-white/15 rounded-md text-zinc-200 hover:border-white/30 cursor-pointer whitespace-nowrap"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Anulează</span>
-              </button>
-            )}
-
-            {showVehiclePanel && (
+          {/* Mobile Secondary Action Strip (keeps App Logo & Name completely clear above) */}
+          {showVehiclePanel && (
+            <div className="lg:hidden flex items-center justify-between gap-2 pb-2.5 pt-1 border-t border-white/5">
+              <div className="text-[11px] text-zinc-400 truncate">
+                {vehicle.plate ? (
+                  <span className="font-mono text-zinc-200">{vehicle.plate}</span>
+                ) : (
+                  <span>{getVehicleShortName(vehicle) || 'Selectează vehiculul'}</span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={handleOpenPreview}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <FileText className="w-3.5 h-3.5" />
                 <span>Previzualizează PDF</span>
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </header>
 
-        {/* Mobile Nav Drawer */}
+        {/* Discreet Right-Edge Swipe Handle on Mobile */}
+        {!mobileNavOpen && (
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Glisează din dreapta pentru meniu"
+            title="Glisează din dreapta pentru meniu"
+            className="no-print lg:hidden fixed right-0 top-1/2 -translate-y-1/2 z-30 flex items-center justify-center w-5 h-16 bg-[var(--dmy-card)]/90 border border-r-0 border-[#F59E0B]/40 rounded-l-lg text-[#F59E0B] shadow-lg active:scale-95 cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {/* Right-Side Slide-Over Mobile Nav Drawer (hidden until swiped from right) */}
         {mobileNavOpen && (
-          <div className="no-print lg:hidden border-b border-white/10 bg-[var(--dmy-sidebar)] px-4 py-3 space-y-1">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = section === item.id;
-              return (
+          <div
+            className="no-print lg:hidden fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-[2px]"
+            onClick={() => setMobileNavOpen(false)}
+          >
+            <aside
+              className="w-72 max-w-[85vw] h-full bg-[var(--dmy-sidebar)] border-l border-white/15 shadow-2xl flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="h-14 px-4 flex items-center justify-between border-b border-white/10 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <DmyGarageLogo size="md" />
+                  <div>
+                    <div className="text-sm font-bold text-white leading-none">
+                      DMY Garage
+                    </div>
+                    <div className="text-[10px] text-amber-400 font-medium mt-0.5">
+                      Meniu atelier
+                    </div>
+                  </div>
+                </div>
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() => {
-                    setSection(item.id);
-                    setMobileNavOpen(false);
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-md cursor-pointer ${
-                    active
-                      ? 'bg-[#F59E0B] text-[#0A0B0D] font-semibold'
-                      : 'text-zinc-300 hover:bg-white/5'
-                  }`}
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="Închide meniul"
+                  className="p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
+                  <X className="w-5 h-5" />
                 </button>
-              );
-            })}
-            <div className="pt-3 mt-2 border-t border-white/10 space-y-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 px-1">
-                <Palette className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>Fundal prietenos</span>
               </div>
-              <div className="grid grid-cols-4 gap-2 px-1">
-                {THEME_MOODS.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setThemeMood(m.id)}
-                    title={m.label}
-                    className={`h-7 rounded border cursor-pointer transition-transform ${
-                      themeMood === m.id
-                        ? 'border-[#F59E0B] ring-1 ring-[#F59E0B] scale-105'
-                        : 'border-white/20 hover:border-white/40'
-                    }`}
-                    style={{ backgroundColor: m.swatch }}
-                    aria-label={`Fundal ${m.label}`}
-                  />
-                ))}
+
+              <nav aria-label="Module atelier mobil" className="flex-1 overflow-y-auto p-3 space-y-1">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = section === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setSection(item.id);
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg cursor-pointer ${
+                        active
+                          ? 'bg-[#F59E0B] text-[#0A0B0D] font-semibold'
+                          : 'text-zinc-300 hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.id === 'alerter' && urgentAlertCount > 0 && (
+                        <span
+                          className={`font-mono text-xs px-1.5 py-0.5 rounded font-bold ${
+                            active
+                              ? 'bg-[var(--dmy-inset)] text-[#F59E0B]'
+                              : 'bg-red-500/20 text-red-400'
+                          }`}
+                        >
+                          {urgentAlertCount}
+                        </span>
+                      )}
+                      {item.id === 'masini' && savedCars.length > 0 && (
+                        <span className={`font-mono text-xs ${active ? 'text-[#0A0B0D]' : 'text-zinc-500'}`}>
+                          {savedCars.length}
+                        </span>
+                      )}
+                      {item.id === 'oferte' && savedOffers.length > 0 && (
+                        <span className={`font-mono text-xs ${active ? 'text-[#0A0B0D]' : 'text-zinc-500'}`}>
+                          {savedOffers.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="p-4 border-t border-white/10 space-y-3 shrink-0">
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <Palette className="w-3.5 h-3.5 text-[#F59E0B]" />
+                    <span>Fundal prietenos</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {THEME_MOODS.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setThemeMood(m.id)}
+                        title={m.label}
+                        className={`h-7 rounded border cursor-pointer transition-transform ${
+                          themeMood === m.id
+                            ? 'border-[#F59E0B] ring-1 ring-[#F59E0B] scale-105'
+                            : 'border-white/20 hover:border-white/40'
+                        }`}
+                        style={{ backgroundColor: m.swatch }}
+                        aria-label={`Fundal ${m.label}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div className="text-[11px] text-zinc-500 text-center">
+                  Glisează spre dreapta pentru a ascunde
+                </div>
               </div>
-            </div>
+            </aside>
           </div>
         )}
 

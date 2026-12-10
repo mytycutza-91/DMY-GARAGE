@@ -66,6 +66,7 @@ jobs:
             }
           '
           npx cap sync android
+          node .github/scripts/generate-android-icons.mjs
 
       - name: Build Debug APK
         run: |
