@@ -3,6 +3,7 @@ import {
   MANUFACTURERS_DEFAULT,
   type CatalogCategory,
 } from '../data/catalog';
+import { INITIAL_BACKUP_SEED } from '../data/initialBackupSeed';
 import type {
   CustomAlertItem,
   CustomFluidEntry,
@@ -10,10 +11,12 @@ import type {
   CustomPhotoDiagram,
   CustomTorqueEntry,
   GarageSettings,
+  OfferDocument,
   SavedCar,
   SavedCustomWork,
   SavedOffer,
   SchematicPdfEntry,
+  VehicleForm,
 } from '../types/garage';
 
 const KEYS = {
@@ -25,6 +28,7 @@ const KEYS = {
   manufacturers: 'dmy_producatori',
   partNames: 'dmy_piese_nume',
   vat: 'dmy_tva',
+  partsMarkup: 'dmy_adaos',
   axles: 'dmy_axe',
   schematicPdfs: 'dmy_scheme_pdfs',
   customDiagrams: 'dmy_custom_diagrams',
@@ -32,6 +36,7 @@ const KEYS = {
   alerts: 'dmy_alerte',
   customObd: 'dmy_custom_obd',
   customFluids: 'dmy_custom_fluids',
+  seedFlag: 'dmy_seed_copie_2026_12_09_v1',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -68,6 +73,30 @@ export function saveSettings(settings: GarageSettings): void {
   writeJson(KEYS.settings, settings);
   try {
     window.localStorage.setItem(KEYS.vat, String(settings.vat));
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadPartsMarkup(): number {
+  try {
+    const raw = window.localStorage.getItem(KEYS.partsMarkup);
+    if (raw === null) return 0;
+    const n = Number(JSON.parse(raw));
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  } catch {
+    try {
+      const raw = Number(window.localStorage.getItem(KEYS.partsMarkup));
+      return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+    } catch {
+      return 0;
+    }
+  }
+}
+
+export function savePartsMarkup(pct: number): void {
+  try {
+    window.localStorage.setItem(KEYS.partsMarkup, String(pct));
   } catch {
     // Ignore
   }
@@ -301,6 +330,81 @@ function unwrapJsonValue<T>(val: unknown): T | undefined {
   return val as T;
 }
 
+function toFiniteNumber(val: unknown, fallback: number): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const num = Number(val);
+    if (Number.isFinite(num)) return num;
+  }
+  return fallback;
+}
+
+function normalizeImportedVehicleForm(rawF: Record<string, unknown>): VehicleForm {
+  const vkRaw = String(rawF.vk ?? 'auto');
+  const vk = vkRaw === 'camion' || vkRaw === 'utilaj' ? vkRaw : 'auto';
+  const dtRaw = String(rawF.drivetrain ?? rawF.dt ?? '4x2');
+  const gbRaw = String(rawF.gearbox ?? rawF.gb ?? '');
+  const drRaw = String(rawF.doors ?? rawF.dr ?? '');
+  const fuelRaw = String(rawF.fuel ?? '');
+
+  return {
+    vk,
+    brand: String(rawF.brand ?? ''),
+    model: String(rawF.model ?? ''),
+    ownBrand: String(rawF.ownBrand ?? rawF.ownb ?? ''),
+    ownModel: String(rawF.ownModel ?? rawF.ownm ?? ''),
+    variant: String(rawF.variant ?? rawF.var ?? '').trim(),
+    engine: String(rawF.engine ?? rawF.eng ?? '').trim(),
+    year: String(rawF.year ?? rawF.yr ?? '').trim(),
+    drivetrain: dtRaw === '4x4' ? '4x4' : '4x2',
+    plate: String(rawF.plate ?? rawF.pl ?? '').trim().toUpperCase(),
+    vin: String(rawF.vin ?? '').trim().toUpperCase(),
+    gearbox: gbRaw === 'Manuală' || gbRaw === 'Automată' ? gbRaw : '',
+    doors: drRaw === '2/3' || drRaw === '4/5' ? drRaw : '',
+    fuel:
+      fuelRaw === 'Benzină' ||
+      fuelRaw === 'Diesel' ||
+      fuelRaw === 'Hybrid' ||
+      fuelRaw === 'Electric'
+        ? fuelRaw
+        : '',
+    bodyType: String(rawF.bodyType ?? rawF.bt ?? ''),
+    clientName: String(rawF.clientName ?? rawF.cli ?? '').trim(),
+    mileage: String(rawF.mileage ?? rawF.odo ?? '').trim(),
+    validUntil: String(rawF.validUntil ?? rawF.exp ?? ''),
+    difficulty: String(rawF.difficulty ?? ''),
+  };
+}
+
+function normalizeImportedOfferDoc(rawDoc: Record<string, unknown>): OfferDocument {
+  const hasLines = Array.isArray(rawDoc.lines) && rawDoc.lines.length > 0;
+  const hasInspection =
+    Array.isArray(rawDoc.probs) ||
+    Array.isArray(rawDoc.chk) ||
+    Array.isArray(rawDoc.chkp);
+  const rawKind = rawDoc.kind;
+  const kind: OfferDocument['kind'] =
+    rawKind === 'of' || rawKind === 'co' || rawKind === 'pt'
+      ? rawKind
+      : hasLines
+        ? 'pt'
+        : hasInspection
+          ? 'co'
+          : 'of';
+
+  const d = rawDoc as unknown as OfferDocument;
+  return {
+    ...d,
+    kind,
+    plate: String(rawDoc.plate ?? '').trim().toUpperCase(),
+    vin: String(rawDoc.vin ?? '').trim().toUpperCase(),
+    cli: String(rawDoc.cli ?? '').trim(),
+    rows: Array.isArray(d.rows) ? d.rows : [],
+    cons: Array.isArray(d.cons) ? d.cons : [],
+    t: d.t || { tot: 0 },
+  };
+}
+
 export function exportGarageBackup(): string {
   const payload: BackupPayload = {
     version: 3,
@@ -340,12 +444,38 @@ export function mergeGarageBackup(
   let addedAlerts = 0;
   let restoredSettings = false;
 
+  // Unwrap legacy v1 envelope: { app: "dmy-garage", v: 1, d: { ... } }
+  let targetPayload: unknown = parsed;
+  if (
+    !Array.isArray(parsed) &&
+    parsed &&
+    typeof parsed === 'object' &&
+    'd' in parsed &&
+    (parsed as Record<string, unknown>).d &&
+    typeof (parsed as Record<string, unknown>).d === 'object' &&
+    !Array.isArray((parsed as Record<string, unknown>).d)
+  ) {
+    const inner = (parsed as Record<string, unknown>).d as Record<string, unknown>;
+    if (
+      (parsed as Record<string, unknown>).app === 'dmy-garage' ||
+      'dmy_oferte' in inner ||
+      'dmy_masini' in inner ||
+      'manopera' in inner ||
+      'offers' in inner ||
+      'cars' in inner
+    ) {
+      targetPayload = inner;
+    }
+  }
+
   // Allow direct arrays (either array of cars or array of offers) or object payloads
-  const rawObj: Record<string, unknown> = Array.isArray(parsed)
-    ? parsed[0] && typeof parsed[0] === 'object' && 'd' in (parsed[0] as object)
-      ? { offers: parsed }
-      : { cars: parsed }
-    : (parsed as Record<string, unknown>) || {};
+  const rawObj: Record<string, unknown> = Array.isArray(targetPayload)
+    ? targetPayload[0] &&
+      typeof targetPayload[0] === 'object' &&
+      'd' in (targetPayload[0] as object)
+      ? { offers: targetPayload }
+      : { cars: targetPayload }
+    : (targetPayload as Record<string, unknown>) || {};
 
   // Support v2/v3 keys AND raw base-app localStorage keys (even double-stringified via JSON.stringify(localStorage))
   const rawOffers =
@@ -378,24 +508,35 @@ export function mergeGarageBackup(
     unwrapJsonValue<string[]>(rawObj.dmy_piese_nume);
 
   const rawSettings =
-    unwrapJsonValue<Partial<GarageSettings>>(rawObj.settings) ??
-    unwrapJsonValue<Partial<GarageSettings>>(rawObj.manopera) ??
-    unwrapJsonValue<Partial<GarageSettings>>(rawObj.setari);
+    unwrapJsonValue<Record<string, unknown>>(rawObj.settings) ??
+    unwrapJsonValue<Record<string, unknown>>(rawObj.manopera) ??
+    unwrapJsonValue<Record<string, unknown>>(rawObj.setari);
 
   const rawVat = rawObj.dmy_tva !== undefined ? Number(rawObj.dmy_tva) : undefined;
+  const rawMarkup =
+    rawObj.dmy_adaos !== undefined ? Number(rawObj.dmy_adaos) : undefined;
   const rawAxles = unwrapJsonValue<{ camion: number; utilaj: number }>(rawObj.dmy_axe);
   const rawAlerts = unwrapJsonValue<CustomAlertItem[]>(rawObj.alerts);
 
   if (Array.isArray(rawOffers)) {
     const cur = loadOffers();
-    const ids = new Set(cur.map((o) => o.id));
+    const indexById = new Map(cur.map((o, i) => [o.id, i]));
     rawOffers.forEach((o, idx) => {
-      if (!o || !o.d) return;
+      if (!o || !o.d || typeof o.d !== 'object') return;
       const oid = o.id || `imp_of_${Date.now()}_${idx}`;
-      if (!ids.has(oid)) {
-        cur.push({ ...o, id: oid });
-        ids.add(oid);
+      const normalizedDoc = normalizeImportedOfferDoc(
+        o.d as unknown as Record<string, unknown>
+      );
+      const existingIdx = indexById.get(oid);
+      if (existingIdx === undefined) {
+        cur.push({ ...o, id: oid, d: normalizedDoc });
+        indexById.set(oid, cur.length - 1);
         addedOffers++;
+      } else if (!cur[existingIdx].d?.kind) {
+        cur[existingIdx] = {
+          ...cur[existingIdx],
+          d: { ...cur[existingIdx].d, kind: normalizedDoc.kind },
+        };
       }
     });
     cur.sort((a, b) => (b.ts || 0) - (a.ts || 0));
@@ -404,26 +545,40 @@ export function mergeGarageBackup(
 
   if (Array.isArray(rawCars)) {
     const cur = loadCars();
-    const ids = new Set(cur.map((c) => c.id));
+    const indexById = new Map(cur.map((c, i) => [c.id, i]));
     rawCars.forEach((c, idx) => {
-      if (!c || !c.f) return;
+      if (!c || !c.f || typeof c.f !== 'object') return;
       const cid = c.id || `imp_car_${Date.now()}_${idx}`;
-      if (!ids.has(cid)) {
+      const normF = normalizeImportedVehicleForm(c.f as unknown as Record<string, unknown>);
+      const computedName =
+        c.name ||
+        [normF.brand === '__custom__' ? normF.ownBrand : normF.brand, normF.model, normF.variant]
+          .filter(Boolean)
+          .join(' ') ||
+        'Vehicul importat';
+      const existingIdx = indexById.get(cid);
+      if (existingIdx === undefined) {
         cur.push({
           ...c,
           id: cid,
-          name:
-            c.name ||
-            [c.f.brand === '__custom__' ? c.f.ownBrand : c.f.brand, c.f.model]
-              .filter(Boolean)
-              .join(' ') ||
-            'Vehicul importat',
+          name: computedName,
+          f: normF,
           mine: Boolean(c.mine),
           x: c.x || {},
           pdfs: Array.isArray(c.pdfs) ? c.pdfs : [],
         });
-        ids.add(cid);
+        indexById.set(cid, cur.length - 1);
         addedCars++;
+      } else {
+        const existingCar = cur[existingIdx];
+        // Repair previously half-imported legacy cars that missed short keys (pl -> plate, cli -> clientName)
+        if (!existingCar.f?.plate && !existingCar.f?.clientName && (normF.plate || normF.clientName)) {
+          cur[existingIdx] = {
+            ...existingCar,
+            name: existingCar.name || computedName,
+            f: { ...normF, ...existingCar.f, plate: normF.plate, clientName: normF.clientName, year: existingCar.f?.year || normF.year, engine: existingCar.f?.engine || normF.engine, gearbox: existingCar.f?.gearbox || normF.gearbox, bodyType: existingCar.f?.bodyType || normF.bodyType, doors: existingCar.f?.doors || normF.doors, mileage: existingCar.f?.mileage || normF.mileage, variant: existingCar.f?.variant || normF.variant },
+          };
+        }
       }
     });
     saveCars(cur);
@@ -481,19 +636,41 @@ export function mergeGarageBackup(
     saveAlerts(cur);
   }
 
-  if (options?.overwriteSettings && (rawSettings || (rawVat !== undefined && Number.isFinite(rawVat)))) {
+  if (
+    options?.overwriteSettings &&
+    (rawSettings || (rawVat !== undefined && Number.isFinite(rawVat)))
+  ) {
     const cur = loadSettings();
+    const rs = rawSettings || {};
+    const cpRaw = rs.cp && typeof rs.cp === 'object' ? (rs.cp as Record<string, unknown>) : {};
+    const normalizedCp: Record<string, number> = { ...cur.cp };
+    Object.entries(cpRaw).forEach(([k, v]) => {
+      const n = toFiniteNumber(v, NaN);
+      if (Number.isFinite(n)) normalizedCp[k] = n;
+    });
+
     const merged: GarageSettings = {
-      ...cur,
-      ...(rawSettings || {}),
+      rate: toFiniteNumber(rs.rate, cur.rate),
+      minLabor: toFiniteNumber(rs.minLabor ?? rs.min, cur.minLabor),
+      pkm: toFiniteNumber(rs.pkm, cur.pkm),
+      sR: toFiniteNumber(rs.sR, cur.sR),
+      sC: toFiniteNumber(rs.sC, cur.sC),
+      sS: toFiniteNumber(rs.sS, cur.sS),
+      rE: toFiniteNumber(rs.rE, cur.rE),
+      cpr: toFiniteNumber(rs.cpr, cur.cpr),
       vat:
         rawVat !== undefined && Number.isFinite(rawVat)
           ? rawVat
-          : rawSettings?.vat ?? cur.vat,
-      cp: { ...cur.cp, ...(rawSettings?.cp || {}) },
+          : toFiniteNumber(rs.vat, cur.vat),
+      cp: normalizedCp,
     };
     saveSettings(merged);
+    if (rawMarkup !== undefined && Number.isFinite(rawMarkup) && rawMarkup >= 0) {
+      savePartsMarkup(rawMarkup);
+    }
     restoredSettings = true;
+  } else if (rawMarkup !== undefined && Number.isFinite(rawMarkup) && rawMarkup >= 0 && loadPartsMarkup() === 0) {
+    savePartsMarkup(rawMarkup);
   }
 
   if (rawAxles && (rawAxles.camion || rawAxles.utilaj)) {
@@ -512,6 +689,17 @@ export function mergeGarageBackup(
     addedAlerts,
     restoredSettings,
   };
+}
+
+export function seedInitialBackupOnce(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.localStorage.getItem(KEYS.seedFlag) === 'done') return;
+    mergeGarageBackup(JSON.stringify(INITIAL_BACKUP_SEED), { overwriteSettings: true });
+    window.localStorage.setItem(KEYS.seedFlag, 'done');
+  } catch {
+    // Ignore storage issues
+  }
 }
 
 export const CATALOG_CATEGORIES: ('Toate' | CatalogCategory)[] = [

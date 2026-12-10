@@ -88,6 +88,13 @@ html[data-theme="steel"] {
     background: #ffffff !important;
     color: #111827 !important;
   }
+  body:has(> .print-only-sheet) #root {
+    display: none !important;
+  }
+  #root > .dmy-ambient-canvas {
+    min-height: 0 !important;
+    background: #ffffff !important;
+  }
   .no-print {
     display: none !important;
   }

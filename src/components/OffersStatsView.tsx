@@ -1,13 +1,16 @@
-import { useDeferredValue, useMemo, useState, type ChangeEvent } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState, type ChangeEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Clock,
   Download,
   FileSpreadsheet,
   FileText,
+  Printer,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { formatHoursMinutes, formatMoney, normalizeText } from '../data/catalog';
 import type {
@@ -16,6 +19,7 @@ import type {
   SavedOffer,
 } from '../types/garage';
 import { exportGarageBackup, mergeGarageBackup } from '../utils/storage';
+import { DmyGarageLogo } from './DmyGarageLogo';
 
 interface OffersStatsViewProps {
   offers: SavedOffer[];
@@ -53,6 +57,16 @@ export function OffersStatsView({
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearch = useDeferredValue(searchQuery);
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const [showPdfReport, setShowPdfReport] = useState(false);
+
+  useEffect(() => {
+    if (!showPdfReport) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowPdfReport(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showPdfReport]);
 
   const clientNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -331,6 +345,22 @@ export function OffersStatsView({
               <FileSpreadsheet className="w-3.5 h-3.5 text-[#F59E0B]" />
               <span>Export CSV</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (filteredOffers.length === 0) {
+                  onNotify('Nu există documente în filtrul curent pentru printare PDF.');
+                  return;
+                }
+                setShowPdfReport(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#F59E0B] text-[#0A0B0D] rounded-md hover:bg-[#FBBF24] cursor-pointer"
+              title="Previzualizează și printează / salvează situația în PDF (A4)"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Printează PDF</span>
+            </button>
           </div>
         </div>
 
@@ -525,8 +555,8 @@ export function OffersStatsView({
                       onClick={() => onOpenOffer(offer)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer"
                     >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>Deschide</span>
+                      <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      <span>Deschide / PDF</span>
                     </button>
 
                     <button
@@ -710,6 +740,246 @@ export function OffersStatsView({
           )}
         </section>
       </div>
+
+      {showPdfReport &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-start justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-6 overflow-y-auto print-only-sheet"
+            onClick={() => setShowPdfReport(false)}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div
+              className="w-full max-w-4xl bg-white text-zinc-900 rounded-xl overflow-hidden shadow-2xl my-auto print-only-sheet"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[var(--dmy-card)] text-white border-b border-white/10">
+                <div className="text-sm font-semibold">
+                  Previzualizare raport A4 · Oferte & Situații
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md bg-[#F59E0B] text-[#0A0B0D] hover:bg-[#FBBF24] cursor-pointer whitespace-nowrap"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>Printează / Salvează PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPdfReport(false)}
+                    aria-label="Închide previzualizarea raportului"
+                    className="p-2 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 sm:p-10 space-y-6">
+                <div className="flex items-start justify-between gap-6 border-b-2 border-[#F59E0B] pb-5">
+                  <div className="flex items-center gap-3.5">
+                    <DmyGarageLogo size="lg" />
+                    <div>
+                      <div className="font-display text-3xl font-bold tracking-tight text-zinc-950 leading-none">
+                        DMY GARAGE
+                      </div>
+                      <div className="text-xs text-zinc-600 mt-1 font-medium">
+                        Atelier Auto · Mecanică & Diagnoză
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="text-sm font-bold tracking-wide text-zinc-900">
+                      RAPORT OFERTE & SITUAȚII
+                    </div>
+                    <div className="font-mono text-xs text-zinc-600 mt-1">
+                      Generat la {new Date().toLocaleDateString('ro-RO')}
+                    </div>
+                    <div className="text-[11px] text-zinc-500 mt-0.5">
+                      {
+                        {
+                          all: 'Toată perioada',
+                          d: 'Azi',
+                          w: 'Săptămâna curentă',
+                          m: 'Luna curentă',
+                          pm: 'Luna trecută',
+                          y: 'Anul curent',
+                        }[period]
+                      }{' '}
+                      ·{' '}
+                      {
+                        {
+                          all: 'Toate documentele',
+                          of: 'Manoperă',
+                          pt: 'Piese',
+                          co: 'Constatări',
+                        }[kindFilter]
+                      }
+                      {clientFilter ? ` · Client: ${clientFilter}` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Summary KPIs */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 border border-zinc-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-zinc-200 bg-zinc-50">
+                  <div className="p-3.5 space-y-0.5">
+                    <div className="text-[11px] text-zinc-500">Încasat / Acceptat total</div>
+                    <div className="font-mono text-lg font-bold text-zinc-950">
+                      {formatMoney(stats.totalAcceptedRevenue)} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-500">
+                      Medie: {formatMoney(stats.avgAcceptedTicket)} lei
+                    </div>
+                  </div>
+                  <div className="p-3.5 space-y-0.5">
+                    <div className="text-[11px] text-zinc-500">
+                      Manoperă ({stats.laborAccCount}) · {stats.acceptancePct}%
+                    </div>
+                    <div className="font-mono text-base font-bold text-emerald-700">
+                      {stats.laborAccSum.toLocaleString('ro-RO')} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-500">
+                      Ore: {formatHoursMinutes(stats.laborAcceptedHours)}
+                    </div>
+                  </div>
+                  <div className="p-3.5 space-y-0.5">
+                    <div className="text-[11px] text-zinc-500">
+                      Piese acceptate ({stats.partsAccCount})
+                    </div>
+                    <div className="font-mono text-base font-bold text-zinc-900">
+                      {formatMoney(stats.partsAccSum)} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-emerald-700">
+                      Profit: +{formatMoney(stats.partsProfitAcc)} lei
+                    </div>
+                  </div>
+                  <div className="p-3.5 space-y-0.5">
+                    <div className="text-[11px] text-zinc-500">
+                      Constatări achitate ({stats.inspPaidCount})
+                    </div>
+                    <div className="font-mono text-base font-bold text-zinc-900">
+                      {stats.inspPaidSum.toLocaleString('ro-RO')} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-zinc-500">
+                      Neachitate ({stats.inspUnpaidCount}): {stats.inspUnpaidSum.toLocaleString('ro-RO')} lei
+                    </div>
+                  </div>
+                </div>
+
+                {stats.topWorks.length > 0 && (
+                  <div className="border border-zinc-200 rounded-lg p-3.5 space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
+                      Top lucrări din devizele acceptate
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {stats.topWorks.map((w) => (
+                        <div
+                          key={w.name}
+                          className="px-2.5 py-1 rounded border border-zinc-200 bg-zinc-50 text-xs"
+                        >
+                          <span className="font-medium text-zinc-900">{w.name}</span>{' '}
+                          <span className="font-mono text-zinc-600">
+                            ({w.count}× · {w.total.toLocaleString('ro-RO')} lei)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Filtered Documents Table */}
+                <div className="border border-zinc-200 rounded-lg overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-zinc-100 border-b border-zinc-200 text-zinc-600 uppercase text-[10px] tracking-wider">
+                        <th className="py-2.5 px-3 font-semibold">#</th>
+                        <th className="py-2.5 px-3 font-semibold">Data</th>
+                        <th className="py-2.5 px-3 font-semibold">Tip</th>
+                        <th className="py-2.5 px-3 font-semibold">Auto / Nr.</th>
+                        <th className="py-2.5 px-3 font-semibold">Client</th>
+                        <th className="py-2.5 px-3 font-semibold">Status</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-200">
+                      {filteredOffers.map((o, idx) => {
+                        const kindLabel =
+                          o.d.kind === 'co'
+                            ? 'Constatare'
+                            : o.d.kind === 'pt'
+                              ? 'Piese'
+                              : 'Manoperă';
+                        const isConfirmed =
+                          o.d.kind === 'co' ? !!o.d.paid : !!o.acc;
+                        const statusLabel =
+                          o.d.kind === 'co'
+                            ? o.d.paid
+                              ? 'Achitată'
+                              : 'Neachitată'
+                            : o.acc
+                              ? 'Acceptată'
+                              : 'În așteptare';
+                        return (
+                          <tr key={o.id} className="hover:bg-zinc-50">
+                            <td className="py-2 px-3 font-mono text-zinc-500">
+                              {idx + 1}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-zinc-700 whitespace-nowrap">
+                              {o.d.date}
+                            </td>
+                            <td className="py-2 px-3 font-medium text-zinc-900 whitespace-nowrap">
+                              {kindLabel}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-800">
+                              <div className="font-medium">
+                                {o.d.bm || o.d.car || 'Vehicul nespecificat'}
+                              </div>
+                              {o.d.plate && (
+                                <div className="font-mono text-[10px] text-zinc-500">
+                                  {o.d.plate}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-zinc-700">
+                              {o.d.cli || '—'}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                  isConfirmed
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-zinc-100 text-zinc-600'
+                                }`}
+                              >
+                                {statusLabel}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-mono font-bold text-right text-zinc-950 whitespace-nowrap">
+                              {o.d.kind === 'pt'
+                                ? `${formatMoney(o.d.t.tot)} lei`
+                                : `${(+o.d.t.tot || 0).toLocaleString('ro-RO')} lei`}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-zinc-500 pt-2 border-t border-zinc-200">
+                  <span>Documente listate: {filteredOffers.length}</span>
+                  <span className="font-mono font-bold text-zinc-900">
+                    Total confirmat / încasat: {formatMoney(stats.totalAcceptedRevenue)} lei
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

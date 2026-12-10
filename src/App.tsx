@@ -53,6 +53,7 @@ import {
   loadManufacturers,
   loadOffers,
   loadPartNamesHistory,
+  loadPartsMarkup,
   loadSettings,
   saveAlerts,
   saveCars,
@@ -63,7 +64,9 @@ import {
   saveManufacturer,
   saveOffers,
   savePartNameHistory,
+  savePartsMarkup,
   saveSettings,
+  seedInitialBackupOnce,
 } from './utils/storage';
 import { countUrgentAlerts } from './utils/alerts';
 import { VehiclePanel } from './components/VehiclePanel';
@@ -142,6 +145,7 @@ const THEME_MOODS: { id: ThemeMood; label: string; swatch: string }[] = [
 ];
 
 export default function App() {
+  seedInitialBackupOnce();
   const [section, setSection] = useState<AppSection>('manopera');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -208,7 +212,7 @@ export default function App() {
 
   // Mode 3: Parts state
   const [parts, setParts] = useState<PartLine[]>([]);
-  const [partsMarkupPct, setPartsMarkupPct] = useState(0);
+  const [partsMarkupPct, setPartsMarkupPct] = useState<number>(loadPartsMarkup);
 
   // Undo history for work items & parts
   const [undoStack, setUndoStack] = useState<{ items: WorkItem[]; parts: PartLine[] }[]>([]);
@@ -604,6 +608,7 @@ export default function App() {
     setExtraAxles(loadExtraAxles());
     setManualAlerts(loadAlerts());
     setCustomObd(loadCustomObd());
+    setPartsMarkupPct(loadPartsMarkup());
   };
 
   const activeNavItem = NAV_ITEMS.find((n) => n.id === section)!;
@@ -928,7 +933,10 @@ export default function App() {
                 parts={parts}
                 onChangeParts={handlePartsChange}
                 markupPct={partsMarkupPct}
-                onChangeMarkupPct={setPartsMarkupPct}
+                onChangeMarkupPct={(nextPct) => {
+                  setPartsMarkupPct(nextPct);
+                  savePartsMarkup(nextPct);
+                }}
                 settings={settings}
                 onChangeSettings={handleSettingsChange}
                 manufacturers={manufacturers}

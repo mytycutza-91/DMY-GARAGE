@@ -1,0 +1,8 @@
+{
+  "appId": "com.dmygarage.app",
+  "appName": "DMY Garage",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
