@@ -19,6 +19,7 @@ interface SavedCarsViewProps {
   cars: SavedCar[];
   activeCarId: string | null;
   onSelectCar: (car: SavedCar) => void;
+  onSelectCarForParts?: (car: SavedCar) => void;
   onUpdateCar: (car: SavedCar) => void;
   onDeleteCar: (id: string) => void;
   onOpenImport?: () => void;
@@ -97,6 +98,7 @@ export function SavedCarsView({
   cars,
   activeCarId,
   onSelectCar,
+  onSelectCarForParts,
   onUpdateCar,
   onDeleteCar,
   onOpenImport,
@@ -309,14 +311,25 @@ export function SavedCarsView({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectCar(car)}
-                      className="text-xs font-medium text-[#F59E0B] hover:underline cursor-pointer"
-                    >
-                      {isActive ? 'Încărcată în deviz ✓' : 'Încarcă în calculator →'}
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onSelectCar(car)}
+                        className="text-xs font-medium text-[#F59E0B] hover:underline cursor-pointer"
+                      >
+                        {isActive ? 'Încărcată în deviz ✓' : 'Încarcă în manoperă →'}
+                      </button>
+                      {onSelectCarForParts && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectCarForParts(car)}
+                          className="text-xs font-medium text-emerald-400 hover:underline cursor-pointer"
+                        >
+                          Pune piese →
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setEditingId(car.id)}

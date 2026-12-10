@@ -8,11 +8,13 @@ import {
   FileSpreadsheet,
   FileText,
   Lock,
+  Plus,
   Printer,
   Search,
   SlidersHorizontal,
   Trash2,
   Upload,
+  Wrench,
   X,
 } from 'lucide-react';
 import { formatHoursMinutes, formatMoney, normalizeText } from '../data/catalog';
@@ -22,14 +24,31 @@ import type {
   SavedOffer,
 } from '../types/garage';
 import { getAcceptedLockInfo } from '../utils/offerLock';
-import { exportGarageBackup, mergeGarageBackup } from '../utils/storage';
+import { exportGarageBackup, inferOfferKind, mergeGarageBackup } from '../utils/storage';
 import { DmyGarageLogo } from './DmyGarageLogo';
+import { WorkshopHoursChart } from './WorkshopHoursChart';
+
+function toNum(v: unknown): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') {
+    const n = Number(v.replace(',', '.').replace(/[^\d.-]/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
 
 interface OffersStatsViewProps {
   offers: SavedOffer[];
   onToggleAccepted: (id: string) => void;
   onToggleInspectionPaid?: (id: string) => void;
   onOpenOffer: (offer: SavedOffer) => void;
+  existingLaborCount?: number;
+  onSendPartsOfferToLabor?: (offer: SavedOffer, mode?: 'replace' | 'append') => void;
+  onSendMultiplePartsOffersToLabor?: (
+    offers: SavedOffer[],
+    mode?: 'replace' | 'append'
+  ) => void;
+  onToggleSentToLabor?: (id: string) => void;
   onDeleteOffer: (id: string) => void;
   settings: GarageSettings;
   onChangeSettings: (next: GarageSettings) => void;
@@ -48,6 +67,10 @@ export function OffersStatsView({
   onToggleAccepted,
   onToggleInspectionPaid,
   onOpenOffer,
+  existingLaborCount = 0,
+  onSendPartsOfferToLabor,
+  onSendMultiplePartsOffersToLabor,
+  onToggleSentToLabor,
   onDeleteOffer,
   settings,
   onChangeSettings,
@@ -63,6 +86,7 @@ export function OffersStatsView({
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearch = useDeferredValue(searchQuery);
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+  const [selectedPartsIds, setSelectedPartsIds] = useState<string[]>([]);
   const [showPdfReport, setShowPdfReport] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -115,7 +139,7 @@ export function OffersStatsView({
     return offers.filter((o) => {
       const ts = o.ts || 0;
       if (ts < lo || ts >= hi) return false;
-      if (kindFilter !== 'all' && o.d.kind !== kindFilter) return false;
+      if (kindFilter !== 'all' && inferOfferKind(o.d) !== kindFilter) return false;
       if (
         clientFilter &&
         (o.d.cli || '').trim().toLowerCase() !== clientFilter.toLowerCase()
@@ -133,28 +157,28 @@ export function OffersStatsView({
   }, [offers, period, kindFilter, clientFilter, deferredSearch]);
 
   const stats = useMemo(() => {
-    const labor = filteredOffers.filter((o) => o.d.kind === 'of');
-    const parts = filteredOffers.filter((o) => o.d.kind === 'pt');
-    const inspections = filteredOffers.filter((o) => o.d.kind === 'co');
+    const labor = filteredOffers.filter((o) => inferOfferKind(o.d) === 'of');
+    const parts = filteredOffers.filter((o) => inferOfferKind(o.d) === 'pt');
+    const inspections = filteredOffers.filter((o) => inferOfferKind(o.d) === 'co');
 
     const sumTot = (list: SavedOffer[]) =>
-      list.reduce((s, o) => s + (+o.d.t.tot || 0), 0);
+      list.reduce((s, o) => s + toNum(o.d.t?.tot), 0);
 
-    const laborAcc = labor.filter((o) => o.acc);
+    const laborAcc = labor.filter((o) => Boolean(o.acc));
     const laborPend = labor.filter((o) => !o.acc);
 
-    const partsAcc = parts.filter((o) => o.acc);
-    const partsProfitAcc = partsAcc.reduce((s, o) => s + +(o.d.t.profit || 0), 0);
+    const partsAcc = parts.filter((o) => Boolean(o.acc));
+    const partsProfitAcc = partsAcc.reduce((s, o) => s + toNum(o.d.t?.profit), 0);
 
-    const inspPaid = inspections.filter((o) => o.d.paid);
+    const inspPaid = inspections.filter((o) => Boolean(o.d.paid));
     const inspUnpaid = inspections.filter((o) => !o.d.paid);
 
     const laborAcceptedHours = laborAcc.reduce(
-      (s, o) => s + (+(o.d.t.hc ?? o.d.t.work ?? 0) || 0),
+      (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
       0
     );
     const laborPendingHours = laborPend.reduce(
-      (s, o) => s + (+(o.d.t.hc ?? o.d.t.work ?? 0) || 0),
+      (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
       0
     );
     const acceptancePct =
@@ -175,7 +199,7 @@ export function OffersStatsView({
         workCounts.set(key, {
           name: prev.name,
           count: prev.count + 1,
-          total: prev.total + (+r.p || 0),
+          total: prev.total + toNum(r.p),
         });
       });
     });
@@ -222,22 +246,23 @@ export function OffersStatsView({
       'Profit Piese (lei)',
     ];
     const rows = filteredOffers.map((o) => {
+      const k = inferOfferKind(o.d);
       const kind =
-        o.d.kind === 'co'
+        k === 'co'
           ? 'Constatare'
-          : o.d.kind === 'pt'
+          : k === 'pt'
             ? 'Piese'
             : 'Manopera';
       const status =
-        o.d.kind === 'co'
+        k === 'co'
           ? o.d.paid
             ? 'Achitata'
             : 'Neachitata'
           : o.acc
             ? 'Acceptata'
             : 'In asteptare';
-      const hours = o.d.kind === 'of' ? (o.d.t.hc ?? o.d.t.work ?? 0).toFixed(2) : '';
-      const profit = o.d.kind === 'pt' ? (o.d.t.profit ?? 0).toFixed(2) : '';
+      const hours = k === 'of' ? toNum(o.d.t?.hc ?? o.d.t?.work ?? 0).toFixed(2) : '';
+      const profit = k === 'pt' ? toNum(o.d.t?.profit ?? 0).toFixed(2) : '';
       return [
         esc(o.d.date),
         esc(kind),
@@ -246,7 +271,7 @@ export function OffersStatsView({
         esc(o.d.cli || ''),
         esc(status),
         esc(hours),
-        esc((+o.d.t.tot || 0).toFixed(2)),
+        esc(toNum(o.d.t?.tot).toFixed(2)),
         esc(profit),
       ].join(';');
     });
@@ -427,6 +452,8 @@ export function OffersStatsView({
           </div>
         </div>
 
+        <WorkshopHoursChart offers={filteredOffers} period={period} />
+
         {stats.topWorks.length > 0 && (
           <div className="p-3.5 rounded-lg bg-[var(--dmy-inset)] border border-white/10 space-y-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
@@ -496,6 +523,53 @@ export function OffersStatsView({
           </div>
         </div>
 
+        {selectedPartsIds.length > 0 && onSendMultiplePartsOffersToLabor && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-emerald-500/10 border border-emerald-500/40">
+            <div className="text-xs font-medium text-emerald-200">
+              {selectedPartsIds.length}{' '}
+              {selectedPartsIds.length === 1
+                ? 'comandă de piese selectată'
+                : 'comenzi de piese selectate'}{' '}
+              pentru aceeași manoperă
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = offers.filter((o) => selectedPartsIds.includes(o.id));
+                  onSendMultiplePartsOffersToLabor(chosen, 'replace');
+                  setSelectedPartsIds([]);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-500 text-[#0A0B0D] hover:bg-emerald-400 cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                <span>Combină în Manoperă ({selectedPartsIds.length})</span>
+              </button>
+              {existingLaborCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = offers.filter((o) => selectedPartsIds.includes(o.id));
+                    onSendMultiplePartsOffersToLabor(chosen, 'append');
+                    setSelectedPartsIds([]);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border border-emerald-500/50 bg-[var(--dmy-inset)] text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adaugă peste manopera curentă</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedPartsIds([])}
+                className="px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Deselectează
+              </button>
+            </div>
+          </div>
+        )}
+
         {filteredOffers.length === 0 ? (
           <div className="py-10 text-center border border-dashed border-white/10 rounded-lg text-sm text-zinc-400">
             Nu există oferte salvate în filtrul curent. Deschide previzualizarea unui deviz și apasă „Salvează”.
@@ -503,39 +577,73 @@ export function OffersStatsView({
         ) : (
           <div className="divide-y divide-white/10 border border-white/10 rounded-lg bg-[var(--dmy-inset)]">
             {filteredOffers.map((offer) => {
+              const inferredKind = inferOfferKind(offer.d);
               const kindLabel =
-                offer.d.kind === 'co'
+                inferredKind === 'co'
                   ? 'Constatare'
-                  : offer.d.kind === 'pt'
+                  : inferredKind === 'pt'
                     ? 'Ofertă Piese'
                     : 'Ofertă Manoperă';
-              const isConfirmed = offer.d.kind === 'co' ? !!offer.d.paid : !!offer.acc;
+              const isConfirmed = inferredKind === 'co' ? !!offer.d.paid : !!offer.acc;
               const lockInfo = getAcceptedLockInfo(offer, nowMs);
+              const isPartsWithLines =
+                inferredKind === 'pt' && (offer.d.lines?.length || 0) > 0;
+              const isPartsChecked = selectedPartsIds.includes(offer.id);
 
               const priceText =
-                offer.d.kind === 'pt'
+                inferredKind === 'pt'
                   ? `${formatMoney(offer.d.t.tot)} lei`
                   : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`;
 
               return (
                 <div
                   key={offer.id}
-                  className="p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                  className={`p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                    isPartsChecked ? 'bg-emerald-500/5' : ''
+                  }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onOpenOffer(offer)}
-                    className="text-left space-y-1.5 flex-1 min-w-0 cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 min-w-0">
-                        <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
+                  <div className="flex items-start gap-3 flex-1 min-w-0">
+                    {isPartsWithLines && onSendMultiplePartsOffersToLabor && (
+                      <label
+                        className="pt-0.5 shrink-0 cursor-pointer"
+                        title="Selectează pentru a combina mai multe comenzi de piese pe aceeași manoperă"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isPartsChecked}
+                          onChange={() =>
+                            setSelectedPartsIds((prev) =>
+                              prev.includes(offer.id)
+                                ? prev.filter((id) => id !== offer.id)
+                                : [...prev, offer.id]
+                            )
+                          }
+                          className="w-4 h-4 accent-emerald-500 cursor-pointer"
+                        />
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenOffer(offer)}
+                      className="text-left space-y-1.5 flex-1 min-w-0 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 min-w-0">
+                          <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
                         <span>·</span>
                         <span className="font-mono">{offer.d.date}</span>
                         {offer.d.plate && (
                           <>
                             <span>·</span>
                             <span className="font-mono text-zinc-200">{offer.d.plate}</span>
+                          </>
+                        )}
+                        {+offer.d.odo > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="font-mono text-zinc-300">
+                              {Number(offer.d.odo).toLocaleString('ro-RO')} km
+                            </span>
                           </>
                         )}
                       </div>
@@ -551,8 +659,21 @@ export function OffersStatsView({
 
                     {((offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0) ||
                       (offer.d.kind === 'co' && offer.used) ||
+                      (inferOfferKind(offer.d) === 'pt' && offer.sentToLabor) ||
                       lockInfo.isAccepted) && (
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {inferOfferKind(offer.d) === 'pt' && offer.sentToLabor && (
+                          <span
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleSentToLabor?.(offer.id);
+                            }}
+                            title="Apasă pentru a anula legătura cu manopera"
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold cursor-pointer hover:bg-emerald-500/30"
+                          >
+                            Trimis în manoperă ✓
+                          </span>
+                        )}
                         {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
                             Constatare −{offer.d.t.ded} lei
@@ -581,9 +702,10 @@ export function OffersStatsView({
                         )}
                       </div>
                     )}
-                  </button>
+                    </button>
+                  </div>
 
-                  <div className="grid grid-cols-[1fr_auto_auto] sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <span className="hidden lg:inline font-mono text-sm font-bold text-white tabular-nums mr-1">
                       {priceText}
                     </span>
@@ -653,6 +775,58 @@ export function OffersStatsView({
                               ? 'Acceptată'
                               : 'Marchează acceptată'}
                         </span>
+                      </button>
+                    )}
+
+                    {inferOfferKind(offer.d) === 'pt' &&
+                      onSendPartsOfferToLabor &&
+                      (offer.d.lines?.length || 0) > 0 &&
+                      (existingLaborCount > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onSendPartsOfferToLabor(offer, 'append')}
+                            title="Adaugă piesele din această comandă peste lucrările din manopera curentă"
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-500/15 border border-emerald-500/40 rounded-md text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Manoperă</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
+                            title="Pornește o manoperă nouă doar din această comandă de piese"
+                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 cursor-pointer whitespace-nowrap"
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            <span>Nouă</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
+                          title="Generează automat lucrările de manoperă pentru această comandă de piese"
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[var(--dmy-inset)] border border-emerald-500/40 rounded-md text-emerald-300 hover:bg-emerald-500/15 cursor-pointer whitespace-nowrap"
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>→ Manoperă</span>
+                        </button>
+                      ))}
+
+                    {inferOfferKind(offer.d) === 'pt' && onToggleSentToLabor && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleSentToLabor(offer.id)}
+                        title={offer.sentToLabor ? 'Anulează asocierea cu manopera' : 'Asociază manual ca trimisă în manoperă'}
+                        className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                          offer.sentToLabor
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+                            : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-emerald-500/40 hover:text-emerald-300'
+                        }`}
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>{offer.sentToLabor ? 'Asociată ✓' : 'Asociază'}</span>
                       </button>
                     )}
 

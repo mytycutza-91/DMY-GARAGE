@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, Lock, Printer, Save, X } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, Clock, Edit3, Lock, Printer, Save, Wrench, X } from 'lucide-react';
 import { formatDateRo, formatHoursMinutes, formatMoney } from '../data/catalog';
 import type { OfferDocument } from '../types/garage';
 import type { AcceptedLockInfo } from '../utils/offerLock';
@@ -14,10 +14,15 @@ export interface SaveOfferOptions {
 interface DocumentModalProps {
   doc: OfferDocument | null;
   alreadySaved: boolean;
+  isConfirmed?: boolean;
   acceptedLockInfo?: AcceptedLockInfo;
   allowBackdateEntry?: boolean;
   onClose: () => void;
   onSaveOffer: (options?: SaveOfferOptions) => void;
+  onToggleConfirmed?: () => void;
+  onUpdateMileage?: (nextOdo: string) => void;
+  existingLaborCount?: number;
+  onSendPartsToLabor?: (mode: 'replace' | 'append') => void;
 }
 
 function getTodayIso(): string {
@@ -31,18 +36,27 @@ function getTodayIso(): string {
 export function DocumentModal({
   doc,
   alreadySaved,
+  isConfirmed = false,
   acceptedLockInfo,
   allowBackdateEntry = false,
   onClose,
   onSaveOffer,
+  onToggleConfirmed,
+  onUpdateMileage,
+  existingLaborCount = 0,
+  onSendPartsToLabor,
 }: DocumentModalProps) {
   const [customIsoDate, setCustomIsoDate] = useState<string>(getTodayIso);
   const [markAccepted, setMarkAccepted] = useState<boolean>(false);
+  const [editingOdo, setEditingOdo] = useState<boolean>(false);
+  const [odoDraft, setOdoDraft] = useState<string>('');
 
   useEffect(() => {
     if (!doc) return;
     setCustomIsoDate(getTodayIso());
     setMarkAccepted(false);
+    setEditingOdo(false);
+    setOdoDraft(doc.odo || '');
   }, [doc]);
 
   useEffect(() => {
@@ -127,6 +141,69 @@ export function DocumentModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {alreadySaved && onToggleConfirmed && (
+              <button
+                type="button"
+                onClick={onToggleConfirmed}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors ${
+                  acceptedLockInfo?.isLocked
+                    ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
+                    : isConfirmed
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 cursor-pointer'
+                      : 'bg-white/5 text-zinc-200 border-white/20 hover:border-[#F59E0B] cursor-pointer'
+                }`}
+              >
+                {acceptedLockInfo?.isLocked ? (
+                  <Lock className="w-3.5 h-3.5" />
+                ) : isConfirmed ? (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Clock className="w-3.5 h-3.5 text-[#F59E0B]" />
+                )}
+                <span>
+                  {doc.kind === 'co'
+                    ? isConfirmed
+                      ? 'Achitată'
+                      : 'Marchează achitată'
+                    : isConfirmed
+                      ? 'Acceptată'
+                      : 'Marchează acceptată'}
+                </span>
+              </button>
+            )}
+
+            {doc.kind === 'pt' &&
+              onSendPartsToLabor &&
+              (doc.lines?.length || 0) > 0 &&
+              (existingLaborCount > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSendPartsToLabor('append')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>+ Adaugă la manoperă</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSendPartsToLabor('replace')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-white/15 bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <span>Manoperă nouă</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSendPartsToLabor('replace')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>→ Manoperă</span>
+                </button>
+              ))}
+
             <button
               type="button"
               onClick={handleSave}
@@ -247,12 +324,73 @@ export function DocumentModal({
                 <span className="font-medium text-zinc-800">{doc.cli}</span>
               </div>
             )}
-            {+doc.odo > 0 && (
-              <div className="flex items-center justify-between py-1 border-b border-zinc-100">
+            {(+doc.odo > 0 || (alreadySaved && !!onUpdateMileage && !acceptedLockInfo?.isLocked)) && (
+              <div className="flex items-center justify-between gap-2 py-1 border-b border-zinc-100">
                 <span className="text-zinc-500">Kilometraj</span>
-                <span className="font-mono text-zinc-800">
-                  {Number(doc.odo).toLocaleString('ro-RO')} km
-                </span>
+                {editingOdo ? (
+                  <div className="no-print flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="0"
+                      value={odoDraft}
+                      onChange={(e) => setOdoDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && onUpdateMileage) {
+                          onUpdateMileage(odoDraft);
+                          setEditingOdo(false);
+                        } else if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setEditingOdo(false);
+                          setOdoDraft(doc.odo || '');
+                        }
+                      }}
+                      placeholder="200000"
+                      autoFocus
+                      className="w-28 px-2 py-0.5 text-xs font-mono bg-zinc-100 border border-zinc-400 rounded text-zinc-900 focus:outline-none focus:border-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateMileage?.(odoDraft);
+                        setEditingOdo(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold bg-amber-500 text-zinc-950 rounded hover:bg-amber-400 cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Salvează</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingOdo(false);
+                        setOdoDraft(doc.odo || '');
+                      }}
+                      className="p-0.5 text-zinc-500 hover:text-zinc-900 cursor-pointer"
+                      aria-label="Anulează editarea kilometrajului"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="font-mono text-zinc-800">
+                      {+doc.odo > 0 ? `${Number(doc.odo).toLocaleString('ro-RO')} km` : 'Nespecificat'}
+                    </span>
+                    {alreadySaved && onUpdateMileage && !acceptedLockInfo?.isLocked && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOdoDraft(doc.odo || '');
+                          setEditingOdo(true);
+                        }}
+                        className="no-print inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-300 rounded hover:bg-amber-200 cursor-pointer"
+                      >
+                        <Edit3 className="w-2.5 h-2.5" />
+                        <span>Editează km</span>
+                      </button>
+                    )}
+                  </span>
+                )}
               </div>
             )}
             {(specsSummary || doc.bt) && (

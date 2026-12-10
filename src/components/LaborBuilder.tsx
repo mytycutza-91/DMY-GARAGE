@@ -37,7 +37,7 @@ import type {
   VehicleForm,
   WorkItem,
 } from '../types/garage';
-import { CATALOG_CATEGORIES } from '../utils/storage';
+import { CATALOG_CATEGORIES, inferOfferKind } from '../utils/storage';
 import { getVehiclePaidInspections } from '../utils/inspections';
 import { WheelChassisSvg } from './GarageSvgIcons';
 
@@ -72,6 +72,7 @@ interface LaborBuilderProps {
   discountPercent: number;
   onChangeDiscountPercent: (pct: number) => void;
   onOpenDocument: () => void;
+  onImportPartsOffers?: (offers: SavedOffer[], mode: 'append' | 'replace') => void;
   onNotify: (msg: string) => void;
 }
 
@@ -106,6 +107,7 @@ export function LaborBuilder({
   discountPercent,
   onChangeDiscountPercent,
   onOpenDocument,
+  onImportPartsOffers,
   onNotify,
 }: LaborBuilderProps) {
   const [catFilter, setCatFilter] = useState<'Toate' | CatalogCategory>('Toate');
@@ -122,6 +124,36 @@ export function LaborBuilder({
   const [activeSugIdx, setActiveSugIdx] = useState(0);
   const [customConsName, setCustomConsName] = useState('');
   const [customConsPrice, setCustomConsPrice] = useState('');
+  const [showPartsPicker, setShowPartsPicker] = useState(false);
+  const [pickedPartsOfferIds, setPickedPartsOfferIds] = useState<string[]>([]);
+  const [showSentParts, setShowSentParts] = useState(false);
+
+  const savedPartsOffers = useMemo(() => {
+    const activePlate = normalizePlateOrVin(vehicle.plate);
+    const activeVin = normalizePlateOrVin(vehicle.vin);
+    return savedOffers
+      .filter((o) => {
+        if (inferOfferKind(o.d) !== 'pt' || (o.d.lines?.length || 0) === 0) return false;
+        if (!showSentParts && o.sentToLabor) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const aMatch =
+          (activePlate && normalizePlateOrVin(a.d.plate) === activePlate) ||
+          (activeVin && normalizePlateOrVin(a.d.vin) === activeVin) ||
+          (activeCarId && a.carId === activeCarId)
+            ? 1
+            : 0;
+        const bMatch =
+          (activePlate && normalizePlateOrVin(b.d.plate) === activePlate) ||
+          (activeVin && normalizePlateOrVin(b.d.vin) === activeVin) ||
+          (activeCarId && b.carId === activeCarId)
+            ? 1
+            : 0;
+        if (aMatch !== bMatch) return bMatch - aMatch;
+        return new Date(b.ts).getTime() - new Date(a.ts).getTime();
+      });
+  }, [savedOffers, vehicle.plate, vehicle.vin, activeCarId, showSentParts]);
 
   const toggleCatalogCollapsed = () => {
     setCatalogCollapsed((prev) => {
@@ -884,20 +916,155 @@ export function LaborBuilder({
 
         {/* Active Work Items List */}
         <section className="bg-[var(--dmy-card)] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-white">
               03. Lucrări selectate ({items.length})
             </h2>
-            {items.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onChangeItems([])}
-                className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer"
-              >
-                Golește lucrările
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onImportPartsOffers && savedPartsOffers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPartsPicker((p) => !p)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                    showPartsPicker
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                      : 'bg-[var(--dmy-inset)] text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/15'
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Preia comenzi piese ({savedPartsOffers.length})</span>
+                </button>
+              )}
+              {items.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChangeItems([])}
+                  className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                >
+                  Golește lucrările
+                </button>
+              )}
+            </div>
           </div>
+
+          {showPartsPicker && onImportPartsOffers && savedPartsOffers.length > 0 && (
+            <div className="rounded-lg border border-emerald-500/40 bg-[var(--dmy-inset)] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-emerald-300">
+                  Selectează una sau mai multe comenzi de piese pentru a le adăuga pe aceeași manoperă
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPartsPicker(false);
+                    setPickedPartsOfferIds([]);
+                  }}
+                  className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  Închide
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <label className="inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={showSentParts}
+                    onChange={(e) => setShowSentParts(e.target.checked)}
+                    className="accent-emerald-500 w-3.5 h-3.5"
+                  />
+                  <span>Arată și comenzi deja trimise în manoperă</span>
+                </label>
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-white/10 border border-white/10 rounded-md bg-[var(--dmy-card)]">
+                {savedPartsOffers.map((po) => {
+                  const checked = pickedPartsOfferIds.includes(po.id);
+                  const activePlate = normalizePlateOrVin(vehicle.plate);
+                  const isSameCar =
+                    (activePlate && normalizePlateOrVin(po.d.plate) === activePlate) ||
+                    Boolean(activeCarId && po.carId === activeCarId);
+                  return (
+                    <label
+                      key={po.id}
+                      className={`flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer ${
+                        checked ? 'bg-emerald-500/10' : 'hover:bg-white/5'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setPickedPartsOfferIds((prev) =>
+                              prev.includes(po.id)
+                                ? prev.filter((id) => id !== po.id)
+                                : [...prev, po.id]
+                            )
+                          }
+                          className="w-4 h-4 accent-emerald-500 shrink-0"
+                        />
+                        <span className="min-w-0 truncate text-zinc-200">
+                          <span className="font-mono text-zinc-400">{po.d.date}</span>
+                          {po.d.plate ? ` · ${po.d.plate}` : ''}
+                          {' · '}
+                          <span className="font-medium text-white">
+                            {po.d.bm || po.d.car}
+                          </span>
+                          {' · '}
+                          <span className="text-zinc-400">
+                            {po.d.lines?.length || 0} piese
+                          </span>
+                        </span>
+                      </span>
+                      {isSameCar && (
+                        <span className="shrink-0 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#F59E0B]/15 text-[#F59E0B] border border-[#F59E0B]/30">
+                          Același vehicul
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {items.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={pickedPartsOfferIds.length === 0}
+                    onClick={() => {
+                      const chosen = savedPartsOffers.filter((o) =>
+                        pickedPartsOfferIds.includes(o.id)
+                      );
+                      onImportPartsOffers(chosen, 'replace');
+                      setShowPartsPicker(false);
+                      setPickedPartsOfferIds([]);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md border border-white/15 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    Înlocuiește cu selecția
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={pickedPartsOfferIds.length === 0}
+                  onClick={() => {
+                    const chosen = savedPartsOffers.filter((o) =>
+                      pickedPartsOfferIds.includes(o.id)
+                    );
+                    onImportPartsOffers(chosen, items.length > 0 ? 'append' : 'replace');
+                    setShowPartsPicker(false);
+                    setPickedPartsOfferIds([]);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-md bg-emerald-500 text-[#0A0B0D] hover:bg-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>
+                    {items.length > 0
+                      ? `Adaugă pe manopera curentă (${pickedPartsOfferIds.length})`
+                      : `Preia în manoperă (${pickedPartsOfferIds.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {items.length === 0 ? (
             <div className="py-8 text-center border border-dashed border-white/10 rounded-lg text-sm text-zinc-400">
@@ -1266,21 +1433,46 @@ export function LaborBuilder({
 
             <div className="space-y-2">
               <label className="block text-xs font-medium text-zinc-400">
-                Tarif orar & reducere ofertă
+                Tarif orar, minim manoperă & reducere
               </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min="0"
-                  value={settings.rate}
-                  onChange={(e) =>
-                    onChangeSettings({ ...settings, rate: parseFloat(e.target.value) || 0 })
-                  }
-                  className="w-24 px-3 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white"
-                  title="Tarif lei/oră"
-                />
-                <span className="text-xs text-zinc-500">lei/h</span>
-                <label className="ml-2 inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min="0"
+                    value={settings.rate}
+                    onChange={(e) =>
+                      onChangeSettings({
+                        ...settings,
+                        rate: Math.max(0, parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="w-20 px-2.5 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white focus:outline-none focus:border-[#F59E0B]"
+                    title="Tarif lei/oră"
+                    aria-label="Tarif orar (lei/h)"
+                  />
+                  <span className="text-xs text-zinc-500">lei/h</span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 ml-1">
+                  <span className="text-xs text-zinc-400">Minim</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="10"
+                    value={settings.minLabor}
+                    onChange={(e) =>
+                      onChangeSettings({
+                        ...settings,
+                        minLabor: Math.max(0, parseFloat(e.target.value) || 0),
+                      })
+                    }
+                    className="w-20 px-2.5 py-2 text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded-md text-white focus:outline-none focus:border-[#F59E0B]"
+                    title="Valoare minimă pe manoperă (lei)"
+                    aria-label="Valoare minimă manoperă (lei)"
+                  />
+                  <span className="text-xs text-zinc-500">lei</span>
+                </div>
+                <label className="ml-1 inline-flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={discountEnabled}
@@ -1369,11 +1561,39 @@ export function LaborBuilder({
                 </span>
               </div>
             )}
-            <div className="flex justify-between text-zinc-300">
-              <span>Manoperă ({formatHoursMinutes(calc.totalHours)})</span>
+            <div className="flex justify-between items-center text-zinc-300">
+              <span>
+                Manoperă ({formatHoursMinutes(calc.totalHours)})
+                {calc.totalHours > 0 &&
+                  calc.totalHours * settings.rate < (settings.minLabor || 0) && (
+                    <span className="ml-1.5 text-[11px] text-[#F59E0B]">
+                      (minim aplicat)
+                    </span>
+                  )}
+              </span>
               <span className="font-mono font-medium text-white tabular-nums">
                 {Math.round(calc.laborPrice).toLocaleString('ro-RO')} lei
               </span>
+            </div>
+            <div className="flex justify-between items-center text-zinc-400">
+              <span>Valoare minimă manoperă</span>
+              <div className="inline-flex items-center gap-1">
+                <input
+                  type="number"
+                  min="0"
+                  step="10"
+                  value={settings.minLabor}
+                  onChange={(e) =>
+                    onChangeSettings({
+                      ...settings,
+                      minLabor: Math.max(0, parseFloat(e.target.value) || 0),
+                    })
+                  }
+                  aria-label="Valoare minimă manoperă în sumar (lei)"
+                  className="w-16 px-2 py-1 text-right text-xs font-mono bg-[var(--dmy-inset)] border border-white/15 rounded text-white focus:outline-none focus:border-[#F59E0B]"
+                />
+                <span className="font-mono text-zinc-500">lei</span>
+              </div>
             </div>
             {calc.electricPrice > 0 && (
               <div className="flex justify-between text-zinc-300">

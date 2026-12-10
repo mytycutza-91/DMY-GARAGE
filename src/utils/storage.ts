@@ -11,6 +11,7 @@ import type {
   CustomPhotoDiagram,
   CustomTorqueEntry,
   GarageSettings,
+  ImportedCatalogPart,
   OfferDocument,
   SavedCar,
   SavedCustomWork,
@@ -36,6 +37,7 @@ const KEYS = {
   alerts: 'dmy_alerte',
   customObd: 'dmy_custom_obd',
   customFluids: 'dmy_custom_fluids',
+  partsCatalog: 'dmy_piese_catalog',
   seedFlag: 'dmy_seed_copie_2026_12_09_v1',
 } as const;
 
@@ -102,9 +104,35 @@ export function savePartsMarkup(pct: number): void {
   }
 }
 
+export function inferOfferKind(rawDoc: Partial<OfferDocument> | Record<string, unknown>): 'of' | 'co' | 'pt' {
+  const rawKind = (rawDoc as Record<string, unknown>)?.kind;
+  if (rawKind === 'of' || rawKind === 'co' || rawKind === 'pt') return rawKind;
+  const lines = (rawDoc as Record<string, unknown>)?.lines;
+  if (Array.isArray(lines) && lines.length > 0) return 'pt';
+  const probs = (rawDoc as Record<string, unknown>)?.probs;
+  const chk = (rawDoc as Record<string, unknown>)?.chk;
+  const chkp = (rawDoc as Record<string, unknown>)?.chkp;
+  if (Array.isArray(probs) || Array.isArray(chk) || Array.isArray(chkp)) return 'co';
+  return 'of';
+}
+
 export function loadOffers(): SavedOffer[] {
   const list = readJson<SavedOffer[]>(KEYS.offers, []);
-  return Array.isArray(list) ? list : [];
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((o) => o && typeof o === 'object' && o.d && typeof o.d === 'object')
+    .map((o) => {
+      const kind = inferOfferKind(o.d);
+      if (o.d.kind === kind && o.d.t) return o;
+      return {
+        ...o,
+        d: {
+          ...o.d,
+          kind,
+          t: o.d.t || { tot: 0 },
+        },
+      };
+    });
 }
 
 export function saveOffers(offers: SavedOffer[]): void {
@@ -169,6 +197,15 @@ export function savePartNameHistory(name: string): string[] {
     writeJson(KEYS.partNames, list);
   }
   return list;
+}
+
+export function loadPartsCatalog(): ImportedCatalogPart[] {
+  const list = readJson<ImportedCatalogPart[]>(KEYS.partsCatalog, []);
+  return Array.isArray(list) ? list : [];
+}
+
+export function savePartsCatalog(items: ImportedCatalogPart[]): void {
+  writeJson(KEYS.partsCatalog, items);
 }
 
 export function loadExtraAxles(): { camion: number; utilaj: number } {
@@ -314,6 +351,7 @@ export interface BackupPayload {
   alerts?: CustomAlertItem[];
   customTorques?: CustomTorqueEntry[];
   customObd?: CustomObdCode[];
+  partsCatalog?: ImportedCatalogPart[];
 }
 
 function unwrapJsonValue<T>(val: unknown): T | undefined {
@@ -377,20 +415,7 @@ function normalizeImportedVehicleForm(rawF: Record<string, unknown>): VehicleFor
 }
 
 function normalizeImportedOfferDoc(rawDoc: Record<string, unknown>): OfferDocument {
-  const hasLines = Array.isArray(rawDoc.lines) && rawDoc.lines.length > 0;
-  const hasInspection =
-    Array.isArray(rawDoc.probs) ||
-    Array.isArray(rawDoc.chk) ||
-    Array.isArray(rawDoc.chkp);
-  const rawKind = rawDoc.kind;
-  const kind: OfferDocument['kind'] =
-    rawKind === 'of' || rawKind === 'co' || rawKind === 'pt'
-      ? rawKind
-      : hasLines
-        ? 'pt'
-        : hasInspection
-          ? 'co'
-          : 'of';
+  const kind = inferOfferKind(rawDoc);
 
   const d = rawDoc as unknown as OfferDocument;
   return {
@@ -419,6 +444,7 @@ export function exportGarageBackup(): string {
     alerts: loadAlerts(),
     customTorques: loadCustomTorques(),
     customObd: loadCustomObd(),
+    partsCatalog: loadPartsCatalog(),
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -634,6 +660,19 @@ export function mergeGarageBackup(
       }
     });
     saveAlerts(cur);
+  }
+
+  const rawPartsCatalog = unwrapJsonValue<ImportedCatalogPart[]>(rawObj.partsCatalog);
+  if (Array.isArray(rawPartsCatalog)) {
+    const cur = loadPartsCatalog();
+    const ids = new Set(cur.map((p) => p.id));
+    rawPartsCatalog.forEach((p) => {
+      if (p && p.id && p.name && !ids.has(p.id)) {
+        cur.push(p);
+        ids.add(p.id);
+      }
+    });
+    savePartsCatalog(cur);
   }
 
   if (

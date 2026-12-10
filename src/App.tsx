@@ -35,6 +35,7 @@ import type {
   CustomAlertItem,
   CustomObdCode,
   GarageSettings,
+  ImportedCatalogPart,
   OfferDocument,
   PartLine,
   SavedCar,
@@ -54,6 +55,7 @@ import {
   loadManufacturers,
   loadOffers,
   loadPartNamesHistory,
+  loadPartsCatalog,
   loadPartsMarkup,
   loadSettings,
   saveAlerts,
@@ -65,6 +67,7 @@ import {
   saveManufacturer,
   saveOffers,
   savePartNameHistory,
+  savePartsCatalog,
   savePartsMarkup,
   saveSettings,
   seedInitialBackupOnce,
@@ -81,6 +84,13 @@ import {
   syncScheduledPhoneNotifications,
 } from './utils/notifications';
 import { getAcceptedLockInfo } from './utils/offerLock';
+import {
+  buildVehicleFormFromOffer,
+  convertPartsToLaborItems,
+  fromOfferPartLines,
+  fromPartLines,
+  mergeLaborItems,
+} from './utils/partsToLabor';
 import { VehiclePanel } from './components/VehiclePanel';
 import { LaborBuilder } from './components/LaborBuilder';
 import { CarBrandBadge } from './components/GarageSvgIcons';
@@ -258,6 +268,7 @@ export default function App() {
 
   // Mode 3: Parts state
   const [parts, setParts] = useState<PartLine[]>([]);
+  const [partsCatalog, setPartsCatalog] = useState<ImportedCatalogPart[]>(loadPartsCatalog);
   const [partsMarkupPct, setPartsMarkupPct] = useState<number>(loadPartsMarkup);
 
   // Undo history for work items & parts
@@ -370,12 +381,221 @@ export default function App() {
     notify('Datele vehiculului au fost resetate.');
   };
 
-  const handleSelectCar = (car: SavedCar) => {
+  const handleSelectCar = (car: SavedCar, targetSection: AppSection = 'manopera') => {
     setVehicle({ ...DEFAULT_VEHICLE, ...car.f });
     setActiveCarId(car.id);
     setDeductedKeys({});
-    setSection('manopera');
+    setSection(targetSection);
     notify(`Încărcat: ${car.f.plate || car.name}`);
+  };
+
+  const handleSelectCarInsideParts = (car: SavedCar) => {
+    setVehicle({ ...DEFAULT_VEHICLE, ...car.f });
+    setActiveCarId(car.id);
+    setDeductedKeys({});
+    notify(`Mașină selectată pentru piese: ${car.f.plate || car.name}`);
+  };
+
+  const handleChangePartsCatalog = (next: ImportedCatalogPart[]) => {
+    setPartsCatalog(next);
+    savePartsCatalog(next);
+  };
+
+  const handleImportPartsCatalog = (
+    incoming: ImportedCatalogPart[],
+    mode: 'merge' | 'replace'
+  ) => {
+    let nextCatalog: ImportedCatalogPart[];
+    let added = 0;
+    let updated = 0;
+
+    if (mode === 'replace') {
+      nextCatalog = incoming;
+      added = incoming.length;
+    } else {
+      nextCatalog = [...partsCatalog];
+      const keyOf = (p: ImportedCatalogPart) => {
+        const c = p.code.trim().toLowerCase();
+        const n = p.name.trim().toLowerCase();
+        const m = p.manufacturer.trim().toLowerCase();
+        return c ? `c:${c}|${n}` : `n:${n}|${m}`;
+      };
+      const indexByKey = new Map<string, number>();
+      nextCatalog.forEach((p, idx) => indexByKey.set(keyOf(p), idx));
+
+      for (const item of incoming) {
+        const k = keyOf(item);
+        const existingIdx = indexByKey.get(k);
+        if (existingIdx !== undefined) {
+          const prev = nextCatalog[existingIdx];
+          nextCatalog[existingIdx] = {
+            ...item,
+            id: prev.id,
+            zones: item.zones.length > 0 ? item.zones : prev.zones,
+            manufacturer: item.manufacturer || prev.manufacturer,
+            note: item.note || prev.note,
+          };
+          updated += 1;
+        } else {
+          nextCatalog.push(item);
+          indexByKey.set(k, nextCatalog.length - 1);
+          added += 1;
+        }
+      }
+    }
+
+    handleChangePartsCatalog(nextCatalog);
+
+    let nextMfg = manufacturers;
+    let nextNames = partNamesHistory;
+    incoming.forEach((p) => {
+      if (p.manufacturer) nextMfg = saveManufacturer(p.manufacturer);
+      if (p.name) nextNames = savePartNameHistory(p.code ? `${p.name} (${p.code})` : p.name);
+    });
+    setManufacturers(nextMfg);
+    setPartNamesHistory(nextNames);
+
+    if (mode === 'replace') {
+      notify(`Catalog înlocuit: ${added} piese importate din Excel.`);
+    } else {
+      notify(
+        `Import Excel reușit: ${added} piese noi${updated > 0 ? `, ${updated} actualizate` : ''}.`
+      );
+    }
+  };
+
+  const applyPartsConversionToLabor = (
+    convertedItems: WorkItem[],
+    carLabel: string,
+    skippedHardwareCount: number,
+    mode: 'replace' | 'append' = 'replace',
+    ordersCount = 1
+  ) => {
+    if (convertedItems.length === 0) {
+      notify('Nu există piese de convertit în manoperă.');
+      return;
+    }
+
+    setUndoStack((prev) => [...prev.slice(-24), { items, parts }]);
+
+    const extraNote =
+      skippedHardwareCount > 0 ? ' (accesoriile incluse în revizie au fost grupate)' : '';
+
+    if (mode === 'append' && items.length > 0) {
+      const merged = mergeLaborItems(items, convertedItems);
+      setItems(merged.items);
+      setSection('manopera');
+      setPreviewDoc(null);
+      setPreviewOfferId(null);
+
+      const partsInfo =
+        merged.addedCount > 0
+          ? `+${merged.addedCount} operațiuni adăugate pe manoperă (total ${merged.items.length})`
+          : `Lucrările din piesele selectate au fost îmbinate în manopera existentă (${merged.items.length} operațiuni)`;
+      notify(`${partsInfo} pentru ${carLabel || 'vehiculul selectat'}${extraNote}.`);
+      return;
+    }
+
+    setItems(convertedItems);
+    setSection('manopera');
+    setPreviewDoc(null);
+    setPreviewOfferId(null);
+
+    const orderNote = ordersCount > 1 ? ` din ${ordersCount} comenzi de piese` : '';
+    notify(
+      `${convertedItems.length} operațiuni de manoperă pregătite${orderNote} pentru ${carLabel || 'vehiculul selectat'}${extraNote}.`
+    );
+  };
+
+  const handleSendCurrentPartsToLabor = (mode: 'replace' | 'append' = 'replace') => {
+    if (parts.length === 0) {
+      notify('Adaugă cel puțin o piesă înainte de a o trimite în manoperă.');
+      return;
+    }
+    const conv = convertPartsToLaborItems(fromPartLines(parts), customWorks, {
+      existingItems: mode === 'append' ? items : [],
+    });
+    const carLabel = vehicle.plate.trim().toUpperCase() || getVehicleShortName(vehicle);
+    applyPartsConversionToLabor(conv.items, carLabel, conv.skippedHardwareCount, mode);
+  };
+
+  const handleSendPartsOfferToLabor = (
+    offer: SavedOffer,
+    mode: 'replace' | 'append' = 'replace'
+  ) => {
+    const lines = offer.d.lines || [];
+    if (lines.length === 0) {
+      notify('Această ofertă de piese nu conține rânduri.');
+      return;
+    }
+    const hasActiveCar = Boolean(vehicle.plate.trim() || vehicle.ownBrand.trim() || (vehicle.brand && vehicle.brand !== '__custom__'));
+    if (mode === 'replace' || !hasActiveCar || items.length === 0) {
+      const resolved = buildVehicleFormFromOffer(offer.d, savedCars, offer.carId);
+      setVehicle(resolved.vehicle);
+      setActiveCarId(resolved.carId);
+      setDeductedKeys({});
+    }
+
+    const conv = convertPartsToLaborItems(fromOfferPartLines(lines), customWorks, {
+      existingItems: mode === 'append' ? items : [],
+    });
+    const carLabel = offer.d.plate || offer.d.bm || offer.d.car;
+
+    const nextOffers = savedOffers.map((o) =>
+      o.id === offer.id ? { ...o, sentToLabor: true } : o
+    );
+    setSavedOffers(nextOffers);
+    saveOffers(nextOffers);
+
+    applyPartsConversionToLabor(conv.items, carLabel, conv.skippedHardwareCount, mode);
+  };
+
+  const handleSendMultiplePartsOffersToLabor = (
+    selectedOffers: SavedOffer[],
+    mode: 'replace' | 'append' = 'replace'
+  ) => {
+    const valid = selectedOffers.filter((o) => (o.d.lines?.length || 0) > 0);
+    if (valid.length === 0) {
+      notify('Selectează cel puțin o comandă de piese cu rânduri.');
+      return;
+    }
+    const primary = valid[0];
+    const hasActiveCar = Boolean(vehicle.plate.trim() || vehicle.ownBrand.trim() || (vehicle.brand && vehicle.brand !== '__custom__'));
+    if (mode === 'replace' || !hasActiveCar || items.length === 0) {
+      const resolved = buildVehicleFormFromOffer(primary.d, savedCars, primary.carId);
+      setVehicle(resolved.vehicle);
+      setActiveCarId(resolved.carId);
+      setDeductedKeys({});
+    }
+
+    const combinedLines = valid.flatMap((o) => fromOfferPartLines(o.d.lines || []));
+    const conv = convertPartsToLaborItems(combinedLines, customWorks, {
+      existingItems: mode === 'append' ? items : [],
+    });
+    const carLabel = primary.d.plate || primary.d.bm || primary.d.car;
+
+    const ids = new Set(valid.map((o) => o.id));
+    const nextOffers = savedOffers.map((o) =>
+      ids.has(o.id) ? { ...o, sentToLabor: true } : o
+    );
+    setSavedOffers(nextOffers);
+    saveOffers(nextOffers);
+
+    applyPartsConversionToLabor(
+      conv.items,
+      carLabel,
+      conv.skippedHardwareCount,
+      mode,
+      valid.length
+    );
+  };
+
+  const handleToggleOfferSentToLabor = (id: string) => {
+    const nextOffers = savedOffers.map((o) =>
+      o.id === id ? { ...o, sentToLabor: !o.sentToLabor } : o
+    );
+    setSavedOffers(nextOffers);
+    saveOffers(nextOffers);
   };
 
   const handleUpdateCar = (updated: SavedCar) => {
@@ -635,9 +855,9 @@ export default function App() {
       return;
     }
 
+    const nextAcc = !target.acc;
     const next = savedOffers.map((o) => {
       if (o.id !== id) return o;
-      const nextAcc = !o.acc;
       return {
         ...o,
         acc: nextAcc,
@@ -646,6 +866,11 @@ export default function App() {
     });
     setSavedOffers(next);
     saveOffers(next);
+    notify(
+      nextAcc
+        ? 'Ofertă marcată ca acceptată și inclusă în situație.'
+        : 'Statusul ofertei a revenit la „În așteptare”.'
+    );
   };
 
   const handleToggleInspectionPaid = (id: string) => {
@@ -657,9 +882,9 @@ export default function App() {
       return;
     }
 
+    const nextPaid = !target.d.paid;
     const next = savedOffers.map((o) => {
       if (o.id !== id || o.d.kind !== 'co') return o;
-      const nextPaid = !o.d.paid;
       return {
         ...o,
         paidAt: nextPaid ? Date.now() : undefined,
@@ -668,6 +893,41 @@ export default function App() {
     });
     setSavedOffers(next);
     saveOffers(next);
+    if (previewOfferId === id && previewDoc && previewDoc.kind === 'co') {
+      setPreviewDoc({ ...previewDoc, paid: nextPaid });
+    }
+    notify(
+      nextPaid
+        ? 'Constatare marcată ca achitată și inclusă în situație.'
+        : 'Constatarea a revenit la „Neachitată”.'
+    );
+  };
+
+  const handleUpdateOfferMileage = (id: string, nextOdo: string) => {
+    const target = savedOffers.find((o) => o.id === id);
+    if (!target) return;
+
+    if (getAcceptedLockInfo(target).isLocked) {
+      notify('Operațiunea nu mai poate fi modificată după 72 de ore.');
+      return;
+    }
+
+    const cleaned = nextOdo.replace(/\D/g, '');
+    const next = savedOffers.map((o) =>
+      o.id === id ? { ...o, d: { ...o.d, odo: cleaned } } : o
+    );
+    setSavedOffers(next);
+    saveOffers(next);
+
+    if (previewOfferId === id && previewDoc) {
+      setPreviewDoc({ ...previewDoc, odo: cleaned });
+    }
+
+    notify(
+      cleaned
+        ? `Kilometrajul ofertei a fost modificat la ${Number(cleaned).toLocaleString('ro-RO')} km.`
+        : 'Kilometrajul ofertei a fost șters.'
+    );
   };
 
   const handleDeleteOffer = (id: string) => {
@@ -728,6 +988,7 @@ export default function App() {
     setCustomModels(loadCustomModels());
     setManufacturers(loadManufacturers());
     setPartNamesHistory(loadPartNamesHistory());
+    setPartsCatalog(loadPartsCatalog());
     setExtraAxles(loadExtraAxles());
     setManualAlerts(loadAlerts());
     setCustomObd(loadCustomObd());
@@ -1147,6 +1408,9 @@ export default function App() {
               discountPercent={discountPercent}
               onChangeDiscountPercent={setDiscountPercent}
               onOpenDocument={handleOpenPreview}
+              onImportPartsOffers={(selectedOffers, mode) =>
+                handleSendMultiplePartsOffersToLabor(selectedOffers, mode)
+              }
               onNotify={notify}
             />
           )}
@@ -1179,8 +1443,16 @@ export default function App() {
             {section === 'piese' && (
               <PartsBuilder
                 vehicleKind={vehicle.vk}
+                activeVehicleLabel={getVehicleShortName(vehicle)}
+                activeVehiclePlate={vehicle.plate.trim().toUpperCase()}
+                activeCarId={activeCarId}
+                savedCars={savedCars}
+                onSelectSavedCarForParts={handleSelectCarInsideParts}
                 parts={parts}
                 onChangeParts={handlePartsChange}
+                partsCatalog={partsCatalog}
+                onChangePartsCatalog={handleChangePartsCatalog}
+                onImportPartsCatalog={handleImportPartsCatalog}
                 markupPct={partsMarkupPct}
                 onChangeMarkupPct={(nextPct) => {
                   setPartsMarkupPct(nextPct);
@@ -1198,6 +1470,9 @@ export default function App() {
                   saveExtraAxles(next);
                 }}
                 onOpenDocument={handleOpenPreview}
+                existingLaborCount={items.length}
+                onSendToLabor={handleSendCurrentPartsToLabor}
+                onNotify={notify}
               />
             )}
 
@@ -1205,7 +1480,8 @@ export default function App() {
               <SavedCarsView
                 cars={savedCars}
                 activeCarId={activeCarId}
-                onSelectCar={handleSelectCar}
+                onSelectCar={(car) => handleSelectCar(car, 'manopera')}
+                onSelectCarForParts={(car) => handleSelectCar(car, 'piese')}
                 onUpdateCar={handleUpdateCar}
                 onDeleteCar={handleDeleteCar}
                 onOpenImport={() => setImportModalOpen(true)}
@@ -1222,6 +1498,10 @@ export default function App() {
                   setPreviewDoc(offer.d);
                   setPreviewOfferId(offer.id);
                 }}
+                existingLaborCount={items.length}
+                onSendPartsOfferToLabor={handleSendPartsOfferToLabor}
+                onSendMultiplePartsOffersToLabor={handleSendMultiplePartsOffersToLabor}
+                onToggleSentToLabor={handleToggleOfferSentToLabor}
                 onDeleteOffer={handleDeleteOffer}
                 settings={settings}
                 onChangeSettings={handleSettingsChange}
@@ -1301,6 +1581,15 @@ export default function App() {
           <DocumentModal
             doc={previewDoc}
             alreadySaved={!!previewOfferId}
+            isConfirmed={
+              previewOfferId
+                ? (() => {
+                    const match = savedOffers.find((o) => o.id === previewOfferId);
+                    if (!match) return false;
+                    return match.d.kind === 'co' ? Boolean(match.d.paid) : Boolean(match.acc);
+                  })()
+                : false
+            }
             acceptedLockInfo={
               previewOfferId
                 ? (() => {
@@ -1312,6 +1601,39 @@ export default function App() {
             allowBackdateEntry={Boolean(settings.allowBackdateEntry)}
             onClose={() => setPreviewDoc(null)}
             onSaveOffer={handleSaveOfferFromPreview}
+            onToggleConfirmed={
+              previewOfferId
+                ? () => {
+                    const match = savedOffers.find((o) => o.id === previewOfferId);
+                    if (!match) return;
+                    if (match.d.kind === 'co') {
+                      handleToggleInspectionPaid(match.id);
+                    } else {
+                      handleToggleOfferAccepted(match.id);
+                    }
+                  }
+                : undefined
+            }
+            onUpdateMileage={
+              previewOfferId
+                ? (nextOdo) => handleUpdateOfferMileage(previewOfferId, nextOdo)
+                : undefined
+            }
+            existingLaborCount={items.length}
+            onSendPartsToLabor={
+              previewDoc.kind === 'pt'
+                ? (mode) => {
+                    if (previewOfferId) {
+                      const match = savedOffers.find((o) => o.id === previewOfferId);
+                      if (match) {
+                        handleSendPartsOfferToLabor(match, mode);
+                        return;
+                      }
+                    }
+                    handleSendCurrentPartsToLabor(mode);
+                  }
+                : undefined
+            }
           />
         )}
 

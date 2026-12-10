@@ -1,3 +1,8 @@
+import { Capacitor } from '@capacitor/core';
+import {
+  LocalNotifications,
+  type LocalNotificationSchema,
+} from '@capacitor/local-notifications';
 import type { ComputedAlertRow } from './alerts';
 
 const PREF_KEY = 'dmy_phone_notif_enabled';
@@ -6,54 +11,12 @@ const CHANNEL_ID = 'dmy_alerts';
 
 export type PhoneNotifPermission = 'granted' | 'denied' | 'default' | 'unsupported';
 
-interface CapacitorLocalNotifScheduleItem {
-  id: number;
-  title: string;
-  body: string;
-  channelId?: string;
-  smallIcon?: string;
-  schedule?: {
-    at: Date;
-    allowWhileIdle?: boolean;
-  };
-  extra?: Record<string, unknown>;
-}
-
-interface CapacitorLocalNotificationsPlugin {
-  checkPermissions(): Promise<{ display: string }>;
-  requestPermissions(): Promise<{ display: string }>;
-  createChannel?(channel: {
-    id: string;
-    name: string;
-    description?: string;
-    importance?: number;
-    visibility?: number;
-  }): Promise<void>;
-  schedule(options: { notifications: CapacitorLocalNotifScheduleItem[] }): Promise<void>;
-  getPending?(): Promise<{ notifications: { id: number }[] }>;
-  cancel?(options: { notifications: { id: number }[] }): Promise<void>;
-}
-
-interface CapacitorGlobal {
-  isNativePlatform?: () => boolean;
-  Plugins?: {
-    LocalNotifications?: CapacitorLocalNotificationsPlugin;
-  };
-}
-
-function getCapacitor(): CapacitorGlobal | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
-}
-
-export function getCapacitorLocalNotifications(): CapacitorLocalNotificationsPlugin | null {
-  const cap = getCapacitor();
-  return cap?.Plugins?.LocalNotifications ?? null;
-}
-
 export function isCapacitorNativeAndroid(): boolean {
-  const cap = getCapacitor();
-  return Boolean(cap?.isNativePlatform?.() && getCapacitorLocalNotifications());
+  try {
+    return Capacitor.isNativePlatform();
+  } catch {
+    return false;
+  }
 }
 
 export function loadPhoneNotifEnabled(): boolean {
@@ -73,10 +36,9 @@ export function savePhoneNotifEnabled(enabled: boolean): void {
 }
 
 export async function getPhoneNotificationStatus(): Promise<PhoneNotifPermission> {
-  const nativePlugin = getCapacitorLocalNotifications();
-  if (nativePlugin) {
+  if (isCapacitorNativeAndroid()) {
     try {
-      const res = await nativePlugin.checkPermissions();
+      const res = await LocalNotifications.checkPermissions();
       if (res.display === 'granted') return 'granted';
       if (res.display === 'denied') return 'denied';
       return 'default';
@@ -91,12 +53,11 @@ export async function getPhoneNotificationStatus(): Promise<PhoneNotifPermission
 }
 
 export async function requestPhoneNotificationPermission(): Promise<boolean> {
-  const nativePlugin = getCapacitorLocalNotifications();
-  if (nativePlugin) {
+  if (isCapacitorNativeAndroid()) {
     try {
-      const current = await nativePlugin.checkPermissions();
+      const current = await LocalNotifications.checkPermissions();
       if (current.display === 'granted') return true;
-      const req = await nativePlugin.requestPermissions();
+      const req = await LocalNotifications.requestPermissions();
       return req.display === 'granted';
     } catch {
       return false;
@@ -157,10 +118,9 @@ function saveSentToday(ids: Set<string>): void {
   }
 }
 
-async function ensureCapacitorChannel(plugin: CapacitorLocalNotificationsPlugin): Promise<void> {
-  if (!plugin.createChannel) return;
+async function ensureCapacitorChannel(): Promise<void> {
   try {
-    await plugin.createChannel({
+    await LocalNotifications.createChannel({
       id: CHANNEL_ID,
       name: 'Alerte DMY Garage',
       description: 'Termene ITP, RCA, Rovinietă, Service și Distribuție',
@@ -168,7 +128,7 @@ async function ensureCapacitorChannel(plugin: CapacitorLocalNotificationsPlugin)
       visibility: 1,
     });
   } catch {
-    // Ignore channel errors on Android < 8
+    // Ignore channel errors on older Android versions
   }
 }
 
@@ -232,7 +192,7 @@ export async function pushAlertsToPhoneBar(
   const sentSet = loadSentToday();
   const toSend = force ? urgent : urgent.filter((a) => !sentSet.has(a.id));
 
-  const nativePlugin = getCapacitorLocalNotifications();
+  const isNative = isCapacitorNativeAndroid();
 
   if (toSend.length === 0) {
     if (!force) return { sent: 0 };
@@ -243,9 +203,9 @@ export async function pushAlertsToPhoneBar(
         ? 'Nu ai scadențe expirate sau urgente azi. Alertele viitoare vor apărea direct aici.'
         : `Există ${urgent.length} alerte active în Alerter Service.`;
 
-    if (nativePlugin) {
-      await ensureCapacitorChannel(nativePlugin);
-      await nativePlugin.schedule({
+    if (isNative) {
+      await ensureCapacitorChannel();
+      await LocalNotifications.schedule({
         notifications: [
           {
             id: 9991,
@@ -285,11 +245,11 @@ export async function pushAlertsToPhoneBar(
 
   let sentCount = 0;
 
-  if (nativePlugin) {
+  if (isNative) {
     try {
-      await ensureCapacitorChannel(nativePlugin);
+      await ensureCapacitorChannel();
       const baseTime = Date.now() + 500;
-      await nativePlugin.schedule({
+      await LocalNotifications.schedule({
         notifications: payloads.map((p, idx) => ({
           id: p.id,
           title: p.title,
@@ -323,25 +283,22 @@ export async function pushAlertsToPhoneBar(
 export async function syncScheduledPhoneNotifications(
   alerts: ComputedAlertRow[]
 ): Promise<void> {
-  const nativePlugin = getCapacitorLocalNotifications();
-  if (!nativePlugin) return;
+  if (!isCapacitorNativeAndroid()) return;
 
   const status = await getPhoneNotificationStatus();
   if (status !== 'granted') return;
 
-  await ensureCapacitorChannel(nativePlugin);
+  await ensureCapacitorChannel();
 
   try {
-    if (nativePlugin.getPending && nativePlugin.cancel) {
-      const pending = await nativePlugin.getPending();
-      const futureIds = (pending.notifications || []).filter((n) => n.id >= 100000);
-      if (futureIds.length > 0) {
-        await nativePlugin.cancel({ notifications: futureIds });
-      }
+    const pending = await LocalNotifications.getPending();
+    const futureIds = (pending.notifications || []).filter((n) => n.id >= 100000);
+    if (futureIds.length > 0) {
+      await LocalNotifications.cancel({ notifications: futureIds });
     }
 
     const nowMs = Date.now();
-    const scheduled: CapacitorLocalNotifScheduleItem[] = [];
+    const scheduled: LocalNotificationSchema[] = [];
 
     for (const row of alerts) {
       if (row.manualItem?.done || !row.dueIsoDate) continue;
@@ -372,7 +329,7 @@ export async function syncScheduledPhoneNotifications(
     }
 
     if (scheduled.length > 0) {
-      await nativePlugin.schedule({
+      await LocalNotifications.schedule({
         notifications: scheduled.slice(0, 40),
       });
     }

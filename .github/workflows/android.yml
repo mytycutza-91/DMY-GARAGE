@@ -47,7 +47,7 @@ jobs:
 
       - name: Setup Capacitor Android project
         run: |
-          npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 @capacitor/local-notifications@6
+          npm install --no-save --legacy-peer-deps --no-audit --no-fund @capacitor/cli@6 @capacitor/android@6
           if [ ! -d "android" ]; then
             npx cap add android
           fi
@@ -56,13 +56,19 @@ jobs:
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
             if (fs.existsSync(manifestPath)) {
               let xml = fs.readFileSync(manifestPath, "utf8");
-              if (!xml.includes("android.permission.POST_NOTIFICATIONS")) {
-                xml = xml.replace(
-                  "<application",
-                  "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />\n    <application"
-                );
-                fs.writeFileSync(manifestPath, xml, "utf8");
+              const perms = [
+                "android.permission.POST_NOTIFICATIONS",
+                "android.permission.RECEIVE_BOOT_COMPLETED"
+              ];
+              for (const perm of perms) {
+                if (!xml.includes(perm)) {
+                  xml = xml.replace(
+                    "<application",
+                    `<uses-permission android:name="${perm}" />\n    <application`
+                  );
+                }
               }
+              fs.writeFileSync(manifestPath, xml, "utf8");
             }
           '
           npx cap sync android

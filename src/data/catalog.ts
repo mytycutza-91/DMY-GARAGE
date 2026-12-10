@@ -510,7 +510,7 @@ export function detectWheelPositions(
   const f = /fata| fat /.test(t);
   const s = /spate/.test(t);
   const l = /stang| st /.test(t);
-  const r = /drept| dr /.test(t);
+  const r = /drept|dreapt| dr /.test(t);
   if (!(f || s || l || r)) return fallback;
 
   const ax =

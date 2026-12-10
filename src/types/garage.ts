@@ -77,6 +77,18 @@ export interface PartLine {
   manufacturer: string;
 }
 
+export interface ImportedCatalogPart {
+  id: string;
+  name: string;
+  code: string;
+  manufacturer: string;
+  unitNet: number;
+  defaultQty: number;
+  zones: string[];
+  note?: string;
+  updatedAt: number;
+}
+
 export interface GarageSettings {
   rate: number;
   minLabor: number;
@@ -306,5 +318,6 @@ export interface SavedOffer {
   paidAt?: number;
   used?: boolean;
   usedK?: string[];
+  sentToLabor?: boolean;
   d: OfferDocument;
 }

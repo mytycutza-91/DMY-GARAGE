@@ -278,13 +278,13 @@ export function AlerterView({
             </div>
             <p className="text-xs text-zinc-300">
               {permStatus === 'unsupported'
-                ? 'Pe acest browser desktop/preview notificările de sistem nu sunt disponibile; pe telefonul Android (APK sau Chrome) vor apărea în bara de sus.'
+                ? 'Notificările în bara de sus nu sunt disponibile în această fereastră web/preview. Instalează fișierul APK al aplicației DMY Garage pe telefon pentru notificări native independente.'
                 : permStatus === 'denied'
-                  ? 'Permisiunea este blocată din setările telefonului/browserului. Activeaz-o din Setări → Aplicații / Notificări → DMY Garage.'
+                  ? 'Permisiunea este blocată din setările telefonului. Activeaz-o din Setări → Aplicații → DMY Garage → Notificări.'
                   : notifActive
                     ? isNative
                       ? 'Primești alertele urgente și programările la ora 09:00 direct în bara Android, chiar și când aplicația este închisă.'
-                      : 'Alertele urgente ITP, RCA, Rovinietă, Service și Distribuție apar direct în bara de notificări a telefonului.'
+                      : 'Alertele urgente ITP, RCA, Rovinietă, Service și Distribuție apar direct în bara de notificări.'
                     : 'Activează notificările pentru a primi termenele ITP, RCA, Rovinietă și Service direct în bara de sus a telefonului.'}
             </p>
           </div>
