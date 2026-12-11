@@ -2,11 +2,15 @@ import { useDeferredValue, useEffect, useMemo, useState, type ChangeEvent } from
 import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   EyeOff,
   FileSpreadsheet,
   FileText,
+  Gift,
+  Home,
   Lock,
   Plus,
   Printer,
@@ -17,7 +21,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { formatHoursMinutes, formatMoney, normalizeText } from '../data/catalog';
+import { formatHoursMinutes, formatMoney, normalizePlateOrVin, normalizeText } from '../data/catalog';
 import type {
   GarageSettings,
   SavedCustomWork,
@@ -49,6 +53,8 @@ interface OffersStatsViewProps {
     mode?: 'replace' | 'append'
   ) => void;
   onToggleSentToLabor?: (id: string) => void;
+  onToggleUnpaidPersonal?: (id: string) => void;
+  onToggleFreeNoCost?: (id: string) => void;
   onDeleteOffer: (id: string) => void;
   settings: GarageSettings;
   onChangeSettings: (next: GarageSettings) => void;
@@ -60,7 +66,76 @@ interface OffersStatsViewProps {
 }
 
 type PeriodFilter = 'all' | 'd' | 'w' | 'm' | 'pm' | 'y';
-type KindFilter = 'all' | 'of' | 'pt' | 'co';
+type KindFilter =
+  | 'all'
+  | 'of'
+  | 'of_acasa'
+  | 'of_free'
+  | 'mine'
+  | 'pt'
+  | 'co'
+  | 'pt_unlinked';
+
+function isOfferAcasa(o: SavedOffer): boolean {
+  return Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+}
+
+function isOfferFreeNoCost(o: SavedOffer): boolean {
+  return !isOfferAcasa(o) && Boolean(o.freeNoCost || o.d.freeNoCost);
+}
+
+function areOffersSameVehicle(a: SavedOffer, b: SavedOffer): boolean {
+  if (a.carId && b.carId && a.carId === b.carId) return true;
+  const ap = normalizePlateOrVin(a.d.plate);
+  const bp = normalizePlateOrVin(b.d.plate);
+  if (ap && bp && ap === bp) return true;
+  const av = normalizePlateOrVin(a.d.vin);
+  const bv = normalizePlateOrVin(b.d.vin);
+  if (av && bv && av === bv) return true;
+  return false;
+}
+
+const KIND_ORDER: Record<'co' | 'pt' | 'of', number> = { co: 0, pt: 1, of: 2 };
+
+interface OfferGroup {
+  key: string;
+  primary: SavedOffer;
+  associated: SavedOffer[];
+  latestTs: number;
+}
+
+function getVehicleAssociationBadge(offer: SavedOffer, allOffers: SavedOffer[]) {
+  const matchOffers = allOffers.filter(
+    (o) => o.id === offer.id || areOffersSameVehicle(offer, o)
+  );
+
+  const hasCo = matchOffers.some((o) => inferOfferKind(o.d) === 'co');
+  const hasPt = matchOffers.some((o) => inferOfferKind(o.d) === 'pt');
+  const hasOf = matchOffers.some((o) => inferOfferKind(o.d) === 'of');
+
+  const partsOffer =
+    inferOfferKind(offer.d) === 'pt'
+      ? offer
+      : matchOffers.find((o) => inferOfferKind(o.d) === 'pt');
+  const isPtUnlinked = partsOffer && !partsOffer.sentToLabor;
+
+  const parts = [];
+  if (hasCo) parts.push('Constatare');
+  if (hasPt) parts.push(partsOffer?.sentToLabor ? 'Piese' : 'Piese (fără manoperă)');
+  if (hasOf) parts.push('Manoperă');
+
+  if (parts.length <= 1) {
+    if (inferOfferKind(offer.d) === 'pt' && isPtUnlinked) {
+      return { label: '⚠️ Piese fără manoperă', type: 'unlinked' };
+    }
+    return null;
+  }
+
+  return {
+    label: `Asociat: ${parts.join(' · ')}`,
+    type: isPtUnlinked && inferOfferKind(offer.d) === 'pt' ? 'unlinked' : 'linked',
+  };
+}
 
 export function OffersStatsView({
   offers,
@@ -71,6 +146,8 @@ export function OffersStatsView({
   onSendPartsOfferToLabor,
   onSendMultiplePartsOffersToLabor,
   onToggleSentToLabor,
+  onToggleUnpaidPersonal,
+  onToggleFreeNoCost,
   onDeleteOffer,
   settings,
   onChangeSettings,
@@ -82,11 +159,13 @@ export function OffersStatsView({
 }: OffersStatsViewProps) {
   const [period, setPeriod] = useState<PeriodFilter>('all');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [onlyUnacceptedLabor, setOnlyUnacceptedLabor] = useState(false);
   const [clientFilter, setClientFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const deferredSearch = useDeferredValue(searchQuery);
   const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
   const [selectedPartsIds, setSelectedPartsIds] = useState<string[]>([]);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({});
   const [showPdfReport, setShowPdfReport] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -139,7 +218,25 @@ export function OffersStatsView({
     return offers.filter((o) => {
       const ts = o.ts || 0;
       if (ts < lo || ts >= hi) return false;
-      if (kindFilter !== 'all' && inferOfferKind(o.d) !== kindFilter) return false;
+      const k = inferOfferKind(o.d);
+      const isAcasa = isOfferAcasa(o);
+      const isFree = isOfferFreeNoCost(o);
+      if (kindFilter === 'pt_unlinked') {
+        if (k !== 'pt' || o.sentToLabor) return false;
+      } else if (kindFilter === 'of_acasa') {
+        if (k !== 'of' || !isAcasa) return false;
+      } else if (kindFilter === 'of_free') {
+        if (!isFree) return false;
+      } else if (kindFilter === 'mine') {
+        if (!isAcasa) return false;
+      } else if (kindFilter === 'of') {
+        if (k !== 'of' || isAcasa || isFree) return false;
+      } else if (kindFilter !== 'all' && k !== kindFilter) {
+        return false;
+      }
+      if (onlyUnacceptedLabor && k === 'of' && (o.acc || isAcasa || isFree)) {
+        return false;
+      }
       if (
         clientFilter &&
         (o.d.cli || '').trim().toLowerCase() !== clientFilter.toLowerCase()
@@ -154,7 +251,84 @@ export function OffersStatsView({
       }
       return true;
     });
-  }, [offers, period, kindFilter, clientFilter, deferredSearch]);
+  }, [offers, period, kindFilter, onlyUnacceptedLabor, clientFilter, deferredSearch]);
+
+  const offerGroups = useMemo<OfferGroup[]>(() => {
+    if (filteredOffers.length === 0) return [];
+
+    if (kindFilter !== 'all') {
+      return filteredOffers.map((offer) => {
+        const associated = offers
+          .filter((o) => o.id !== offer.id && areOffersSameVehicle(o, offer))
+          .sort((a, b) => {
+            const dt = (a.ts || 0) - (b.ts || 0);
+            if (Math.abs(dt) > 60000) return dt;
+            return KIND_ORDER[inferOfferKind(a.d)] - KIND_ORDER[inferOfferKind(b.d)];
+          });
+        return {
+          key: `single-${offer.id}`,
+          primary: offer,
+          associated,
+          latestTs: offer.ts || 0,
+        };
+      });
+    }
+
+    const n = filteredOffers.length;
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const find = (x: number): number => {
+      let r = x;
+      while (parent[r] !== r) r = parent[r];
+      let c = x;
+      while (parent[c] !== r) {
+        const next = parent[c];
+        parent[c] = r;
+        c = next;
+      }
+      return r;
+    };
+    const unite = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        if (areOffersSameVehicle(filteredOffers[i], filteredOffers[j])) {
+          unite(i, j);
+        }
+      }
+    }
+
+    const compMap = new Map<number, SavedOffer[]>();
+    for (let i = 0; i < n; i++) {
+      const root = find(i);
+      const arr = compMap.get(root) || [];
+      arr.push(filteredOffers[i]);
+      compMap.set(root, arr);
+    }
+
+    const groups: OfferGroup[] = [];
+    compMap.forEach((comp) => {
+      const sortedAsc = [...comp].sort((a, b) => {
+        const dt = (a.ts || 0) - (b.ts || 0);
+        if (Math.abs(dt) > 60000) return dt;
+        return KIND_ORDER[inferOfferKind(a.d)] - KIND_ORDER[inferOfferKind(b.d)];
+      });
+      const primary = sortedAsc[0];
+      const associated = sortedAsc.slice(1);
+      const latestTs = comp.reduce((mx, o) => Math.max(mx, o.ts || 0), 0);
+      groups.push({
+        key: `grp-${primary.id}`,
+        primary,
+        associated,
+        latestTs,
+      });
+    });
+
+    return groups.sort((a, b) => b.latestTs - a.latestTs);
+  }, [filteredOffers, kindFilter, offers]);
 
   const stats = useMemo(() => {
     const labor = filteredOffers.filter((o) => inferOfferKind(o.d) === 'of');
@@ -164,14 +338,26 @@ export function OffersStatsView({
     const sumTot = (list: SavedOffer[]) =>
       list.reduce((s, o) => s + toNum(o.d.t?.tot), 0);
 
-    const laborAcc = labor.filter((o) => Boolean(o.acc));
-    const laborPend = labor.filter((o) => !o.acc);
+    // Split labor into client vs acasa (mașinile mele) vs fara costuri (gratis)
+    const laborClient = labor.filter((o) => !isOfferAcasa(o) && !isOfferFreeNoCost(o));
+    const laborAcasa = labor.filter((o) => isOfferAcasa(o));
+    const laborFree = labor.filter((o) => isOfferFreeNoCost(o));
 
-    const partsAcc = parts.filter((o) => Boolean(o.acc));
+    const laborAcc = laborClient.filter((o) => Boolean(o.acc));
+    const laborPend = laborClient.filter((o) => !o.acc);
+
+    // Split parts into client vs mașinile mele
+    const partsClient = parts.filter((o) => !isOfferAcasa(o) && !isOfferFreeNoCost(o));
+    const partsAcasa = parts.filter((o) => isOfferAcasa(o));
+    const partsAcc = partsClient.filter((o) => Boolean(o.acc));
     const partsProfitAcc = partsAcc.reduce((s, o) => s + toNum(o.d.t?.profit), 0);
 
-    const inspPaid = inspections.filter((o) => Boolean(o.d.paid));
-    const inspUnpaid = inspections.filter((o) => !o.d.paid);
+    // Split inspections into client vs mașinile mele vs fara costuri
+    const inspClient = inspections.filter((o) => !isOfferAcasa(o) && !isOfferFreeNoCost(o));
+    const inspAcasa = inspections.filter((o) => isOfferAcasa(o));
+    const inspFree = inspections.filter((o) => isOfferFreeNoCost(o));
+    const inspPaid = inspClient.filter((o) => Boolean(o.d.paid));
+    const inspUnpaid = inspClient.filter((o) => !o.d.paid);
 
     const laborAcceptedHours = laborAcc.reduce(
       (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
@@ -181,15 +367,27 @@ export function OffersStatsView({
       (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
       0
     );
+    const laborAcasaHours = laborAcasa.reduce(
+      (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
+      0
+    );
+    const laborAcasaSum = sumTot(laborAcasa);
+
+    const laborFreeHours = laborFree.reduce(
+      (s, o) => s + toNum(o.d.t?.hc ?? o.d.t?.work ?? 0) + toNum(o.d.eh ?? 0),
+      0
+    );
+    const laborFreeSum = sumTot(laborFree);
+
     const acceptancePct =
-      labor.length > 0 ? Math.round((laborAcc.length / labor.length) * 100) : 0;
+      laborClient.length > 0 ? Math.round((laborAcc.length / laborClient.length) * 100) : 0;
 
     const totalAcceptedCount = laborAcc.length + partsAcc.length + inspPaid.length;
     const totalAcceptedRevenue = sumTot(laborAcc) + sumTot(partsAcc) + sumTot(inspPaid);
     const avgAcceptedTicket =
       totalAcceptedCount > 0 ? totalAcceptedRevenue / totalAcceptedCount : 0;
 
-    // Top 5 works across filtered labor offers
+    // Top 5 works across filtered client accepted labor offers
     const workCounts = new Map<string, { name: string; count: number; total: number }>();
     laborAcc.forEach((o) => {
       (o.d.rows || []).forEach((r) => {
@@ -214,15 +412,27 @@ export function OffersStatsView({
       laborPendSum: sumTot(laborPend),
       laborAcceptedHours,
       laborPendingHours,
+      laborAcasaCount: laborAcasa.length,
+      laborAcasaSum,
+      laborAcasaHours,
+      laborFreeCount: laborFree.length,
+      laborFreeSum,
+      laborFreeHours,
       acceptancePct,
       avgAcceptedTicket,
       partsAccCount: partsAcc.length,
       partsAccSum: sumTot(partsAcc),
       partsProfitAcc,
+      partsAcasaCount: partsAcasa.length,
+      partsAcasaSum: sumTot(partsAcasa),
       inspPaidCount: inspPaid.length,
       inspPaidSum: sumTot(inspPaid),
       inspUnpaidCount: inspUnpaid.length,
       inspUnpaidSum: sumTot(inspUnpaid),
+      inspAcasaCount: inspAcasa.length,
+      inspAcasaSum: sumTot(inspAcasa),
+      inspFreeCount: inspFree.length,
+      inspFreeSum: sumTot(inspFree),
       totalAcceptedRevenue,
       topWorks,
     };
@@ -237,6 +447,7 @@ export function OffersStatsView({
     const header = [
       'Data',
       'Tip',
+      'Regim',
       'Nr. Auto',
       'Vehicul',
       'Client',
@@ -247,25 +458,36 @@ export function OffersStatsView({
     ];
     const rows = filteredOffers.map((o) => {
       const k = inferOfferKind(o.d);
+      const isAcasa = isOfferAcasa(o);
+      const isFree = isOfferFreeNoCost(o);
       const kind =
         k === 'co'
           ? 'Constatare'
           : k === 'pt'
             ? 'Piese'
             : 'Manopera';
-      const status =
-        k === 'co'
-          ? o.d.paid
-            ? 'Achitata'
-            : 'Neachitata'
-          : o.acc
-            ? 'Acceptata'
-            : 'In asteptare';
+      const regim = isAcasa
+        ? 'Acasa (Masina mea)'
+        : isFree
+          ? 'Fara costuri'
+          : 'Client';
+      const status = isAcasa
+        ? 'Masina mea (Acasa)'
+        : isFree
+          ? 'Fara costuri (Gratis)'
+          : k === 'co'
+            ? o.d.paid
+              ? 'Achitata'
+              : 'Neachitata'
+            : o.acc
+              ? 'Acceptata'
+              : 'In asteptare';
       const hours = k === 'of' ? toNum(o.d.t?.hc ?? o.d.t?.work ?? 0).toFixed(2) : '';
       const profit = k === 'pt' ? toNum(o.d.t?.profit ?? 0).toFixed(2) : '';
       return [
         esc(o.d.date),
         esc(kind),
+        esc(regim),
         esc(o.d.plate || ''),
         esc(o.d.bm || o.d.car || ''),
         esc(o.d.cli || ''),
@@ -403,51 +625,96 @@ export function OffersStatsView({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-white/10 border border-white/10 rounded-xl overflow-hidden">
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px bg-white/10 border border-white/10 rounded-xl overflow-hidden">
           <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
-            <div className="text-[11px] sm:text-xs text-zinc-400">Încasat / Acceptat total</div>
-            <div className="font-mono text-lg sm:text-2xl font-bold text-[#F59E0B] tabular-nums">
+            <div className="text-[11px] sm:text-xs text-zinc-400">Încasat total (Clienți)</div>
+            <div className="font-mono text-lg sm:text-xl font-bold text-[#F59E0B] tabular-nums">
               {formatMoney(stats.totalAcceptedRevenue)} lei
             </div>
-            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono">
+            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono tabular-nums">
               Medie deviz: {formatMoney(stats.avgAcceptedTicket)} lei
             </div>
           </div>
 
           <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
             <div className="text-[11px] sm:text-xs text-zinc-400">
-              Manoperă ({stats.laborAccCount}) · {stats.acceptancePct}% rată
+              Manoperă clienți ({stats.laborAccCount}) · {stats.acceptancePct}%
             </div>
             <div className="font-mono text-base sm:text-xl font-semibold text-emerald-400 tabular-nums">
               {stats.laborAccSum.toLocaleString('ro-RO')} lei
             </div>
-            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono">
+            <div className="text-[10px] sm:text-[11px] text-zinc-400 font-mono tabular-nums">
               Ore: {formatHoursMinutes(stats.laborAcceptedHours)} · Așt.:{' '}
               {stats.laborPendSum.toLocaleString('ro-RO')} lei
             </div>
           </div>
 
           <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
-            <div className="text-[11px] sm:text-xs text-zinc-400">
-              Piese acceptate ({stats.partsAccCount})
+            <div className="text-[11px] sm:text-xs text-purple-300 flex items-center gap-1 font-semibold">
+              <Home className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+              <span>Manoperă acasă</span>
             </div>
-            <div className="font-mono text-base sm:text-xl font-semibold text-white tabular-nums">
-              {formatMoney(stats.partsAccSum)} lei
+            <div className="font-mono text-base sm:text-xl font-bold text-purple-300 tabular-nums">
+              {stats.laborAcasaSum.toLocaleString('ro-RO')} lei
             </div>
-            <div className="text-[10px] sm:text-[11px] text-emerald-400 font-mono">
-              Profit adaos: +{formatMoney(stats.partsProfitAcc)} lei
+            <div className="text-[10px] sm:text-[11px] text-purple-200/80 font-mono tabular-nums">
+              Ore: {formatHoursMinutes(stats.laborAcasaHours)} · {stats.laborAcasaCount} devize
+            </div>
+          </div>
+
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-sky-300 flex items-center gap-1 font-semibold">
+              <Gift className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span>Fără costuri (Gratis)</span>
+            </div>
+            <div className="font-mono text-base sm:text-xl font-bold text-sky-300 tabular-nums">
+              {stats.laborFreeSum.toLocaleString('ro-RO')} lei
+            </div>
+            <div className="text-[10px] sm:text-[11px] text-sky-200/80 font-mono tabular-nums">
+              Ore: {formatHoursMinutes(stats.laborFreeHours)} · {stats.laborFreeCount} lucrări
             </div>
           </div>
 
           <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
             <div className="text-[11px] sm:text-xs text-zinc-400">
-              Constatări achitate ({stats.inspPaidCount})
+              Piese clienți ({stats.partsAccCount})
+            </div>
+            <div className="font-mono text-base sm:text-xl font-semibold text-white tabular-nums">
+              {formatMoney(stats.partsAccSum)} lei
+            </div>
+            <div className="text-[10px] sm:text-[11px] font-mono tabular-nums">
+              <span className="text-emerald-400">
+                Profit: +{formatMoney(stats.partsProfitAcc)} lei
+              </span>
+              {stats.partsAcasaCount > 0 && (
+                <span className="block text-purple-300">
+                  Mașinile mele ({stats.partsAcasaCount}): {formatMoney(stats.partsAcasaSum)} lei
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="bg-[var(--dmy-inset)] p-3.5 sm:p-4 space-y-1">
+            <div className="text-[11px] sm:text-xs text-zinc-400">
+              Constatări clienți ({stats.inspPaidCount})
             </div>
             <div className="font-mono text-base sm:text-xl font-semibold text-white tabular-nums">
               {stats.inspPaidSum.toLocaleString('ro-RO')} lei
             </div>
-            <div className="text-[10px] sm:text-[11px] text-zinc-500 font-mono">
-              Neachitate ({stats.inspUnpaidCount}): {stats.inspUnpaidSum.toLocaleString('ro-RO')} lei
+            <div className="text-[10px] sm:text-[11px] text-zinc-500 font-mono tabular-nums">
+              <span>
+                Neachitate ({stats.inspUnpaidCount}): {stats.inspUnpaidSum.toLocaleString('ro-RO')} lei
+              </span>
+              {stats.inspAcasaCount > 0 && (
+                <span className="block text-purple-300">
+                  Mașinile mele: {stats.inspAcasaCount} ({stats.inspAcasaSum.toLocaleString('ro-RO')} lei)
+                </span>
+              )}
+              {stats.inspFreeCount > 0 && (
+                <span className="block text-sky-300">
+                  Fără costuri: {stats.inspFreeCount} ({stats.inspFreeSum.toLocaleString('ro-RO')} lei)
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -497,14 +764,18 @@ export function OffersStatsView({
               />
             </div>
 
-            <div className="grid grid-cols-4 sm:flex items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[var(--dmy-inset)] border border-white/10 rounded-lg">
               {(
                 [
                   ['all', 'Toate'],
-                  ['of', 'Manoperă'],
+                  ['of', 'Manoperă clienți'],
+                  ['of_acasa', 'Manoperă acasă'],
+                  ['of_free', 'Fără costuri'],
+                  ['mine', 'Mașinile mele'],
                   ['pt', 'Piese'],
                   ['co', 'Constatări'],
-                ] as const
+                  ['pt_unlinked', '⚠️ Piese fără manoperă'],
+                ] as [KindFilter, string][]
               ).map(([k, label]) => (
                 <button
                   key={k}
@@ -512,7 +783,7 @@ export function OffersStatsView({
                   onClick={() => setKindFilter(k)}
                   className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium rounded-md cursor-pointer text-center whitespace-nowrap ${
                     kindFilter === k
-                      ? 'bg-white/15 text-white'
+                      ? 'bg-white/15 text-white font-semibold'
                       : 'text-zinc-400 hover:text-white'
                   }`}
                 >
@@ -521,6 +792,18 @@ export function OffersStatsView({
               ))}
             </div>
           </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+          <label className="inline-flex items-center gap-2 text-zinc-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={onlyUnacceptedLabor}
+              onChange={(e) => setOnlyUnacceptedLabor(e.target.checked)}
+              className="accent-[#F59E0B] w-3.5 h-3.5"
+            />
+            <span>Arată doar manoperă neacceptată (neachitată)</span>
+          </label>
         </div>
 
         {selectedPartsIds.length > 0 && onSendMultiplePartsOffersToLabor && (
@@ -570,322 +853,490 @@ export function OffersStatsView({
           </div>
         )}
 
-        {filteredOffers.length === 0 ? (
+        {offerGroups.length === 0 ? (
           <div className="py-10 text-center border border-dashed border-white/10 rounded-lg text-sm text-zinc-400">
             Nu există oferte salvate în filtrul curent. Deschide previzualizarea unui deviz și apasă „Salvează”.
           </div>
         ) : (
-          <div className="divide-y divide-white/10 border border-white/10 rounded-lg bg-[var(--dmy-inset)]">
-            {filteredOffers.map((offer) => {
-              const inferredKind = inferOfferKind(offer.d);
-              const kindLabel =
-                inferredKind === 'co'
-                  ? 'Constatare'
-                  : inferredKind === 'pt'
-                    ? 'Ofertă Piese'
-                    : 'Ofertă Manoperă';
-              const isConfirmed = inferredKind === 'co' ? !!offer.d.paid : !!offer.acc;
-              const lockInfo = getAcceptedLockInfo(offer, nowMs);
-              const isPartsWithLines =
-                inferredKind === 'pt' && (offer.d.lines?.length || 0) > 0;
-              const isPartsChecked = selectedPartsIds.includes(offer.id);
+          <div className="divide-y divide-white/10 border border-white/10 rounded-lg bg-[var(--dmy-inset)] overflow-hidden">
+            {offerGroups.map((group) => {
+              const isExpanded = Boolean(expandedGroupKeys[group.key]);
 
-              const priceText =
-                inferredKind === 'pt'
-                  ? `${formatMoney(offer.d.t.tot)} lei`
-                  : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`;
+              const renderOfferRow = (
+                offer: SavedOffer,
+                opts?: { isNested?: boolean; associatedCount?: number }
+              ) => {
+                const isNested = Boolean(opts?.isNested);
+                const associatedCount = opts?.associatedCount ?? 0;
+                const inferredKind = inferOfferKind(offer.d);
+                const kindLabel =
+                  inferredKind === 'co'
+                    ? 'Constatare'
+                    : inferredKind === 'pt'
+                      ? 'Ofertă Piese'
+                      : 'Ofertă Manoperă';
+                const isConfirmed = inferredKind === 'co' ? !!offer.d.paid : !!offer.acc;
+                const isAcasa = isOfferAcasa(offer);
+                const isFree = isOfferFreeNoCost(offer);
+                const isPartsAssociated = inferredKind === 'pt' && Boolean(offer.sentToLabor);
+                const lockInfo = getAcceptedLockInfo(offer, nowMs);
+                const assocBadge = getVehicleAssociationBadge(offer, offers);
+                const isPartsWithLines =
+                  inferredKind === 'pt' && (offer.d.lines?.length || 0) > 0;
+                const isPartsChecked = !isPartsAssociated && selectedPartsIds.includes(offer.id);
 
-              return (
-                <div
-                  key={offer.id}
-                  className={`p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
-                    isPartsChecked ? 'bg-emerald-500/5' : ''
-                  }`}
-                >
-                  <div className="flex items-start gap-3 flex-1 min-w-0">
-                    {isPartsWithLines && onSendMultiplePartsOffersToLabor && (
-                      <label
-                        className="pt-0.5 shrink-0 cursor-pointer"
-                        title="Selectează pentru a combina mai multe comenzi de piese pe aceeași manoperă"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isPartsChecked}
-                          onChange={() =>
-                            setSelectedPartsIds((prev) =>
-                              prev.includes(offer.id)
-                                ? prev.filter((id) => id !== offer.id)
-                                : [...prev, offer.id]
-                            )
+                const priceText =
+                  inferredKind === 'pt'
+                    ? `${formatMoney(offer.d.t.tot)} lei`
+                    : `${offer.d.t.tot.toLocaleString('ro-RO')} lei`;
+
+                return (
+                  <div
+                    key={offer.id}
+                    className={`p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                      isNested
+                        ? 'bg-black/25 border-t border-white/10 pl-5 sm:pl-10'
+                        : isPartsChecked
+                          ? 'bg-emerald-500/5'
+                          : ''
+                    }`}
+                  >
+                    <div className="flex items-start gap-3 flex-1 min-w-0">
+                      {isPartsWithLines && onSendMultiplePartsOffersToLabor && (
+                        <label
+                          className={`pt-0.5 shrink-0 ${
+                            isPartsAssociated ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
+                          }`}
+                          title={
+                            isPartsAssociated
+                              ? 'Comanda de piese are deja manoperă asociată'
+                              : 'Selectează pentru a combina mai multe comenzi de piese pe aceeași manoperă'
                           }
-                          className="w-4 h-4 accent-emerald-500 cursor-pointer"
-                        />
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenOffer(offer)}
-                      className="text-left space-y-1.5 flex-1 min-w-0 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 min-w-0">
-                          <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
-                        <span>·</span>
-                        <span className="font-mono">{offer.d.date}</span>
-                        {offer.d.plate && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono text-zinc-200">{offer.d.plate}</span>
-                          </>
-                        )}
-                        {+offer.d.odo > 0 && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono text-zinc-300">
-                              {Number(offer.d.odo).toLocaleString('ro-RO')} km
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <span className="lg:hidden font-mono text-sm font-bold text-white tabular-nums shrink-0">
-                        {priceText}
-                      </span>
-                    </div>
-
-                    <div className="text-sm font-semibold text-white truncate">
-                      {offer.d.bm || offer.d.car || 'Vehicul nespecificat'}
-                      {offer.d.cli ? ` — ${offer.d.cli}` : ''}
-                    </div>
-
-                    {((offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0) ||
-                      (offer.d.kind === 'co' && offer.used) ||
-                      (inferOfferKind(offer.d) === 'pt' && offer.sentToLabor) ||
-                      lockInfo.isAccepted) && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {inferOfferKind(offer.d) === 'pt' && offer.sentToLabor && (
-                          <span
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleSentToLabor?.(offer.id);
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={isPartsAssociated}
+                            checked={isPartsChecked}
+                            onChange={() => {
+                              if (isPartsAssociated) return;
+                              setSelectedPartsIds((prev) =>
+                                prev.includes(offer.id)
+                                  ? prev.filter((id) => id !== offer.id)
+                                  : [...prev, offer.id]
+                              );
                             }}
-                            title="Apasă pentru a anula legătura cu manopera"
-                            className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-semibold cursor-pointer hover:bg-emerald-500/30"
-                          >
-                            Trimis în manoperă ✓
-                          </span>
-                        )}
-                        {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-semibold">
-                            Constatare −{offer.d.t.ded} lei
-                          </span>
-                        )}
-                        {offer.d.kind === 'co' && offer.used && (
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-700/60 text-zinc-300 text-[10px] font-medium">
-                            Scăzută în manoperă
-                          </span>
-                        )}
-                        {lockInfo.isAccepted && (
-                          <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                              lockInfo.isLocked
-                                ? 'bg-zinc-700/70 text-zinc-300 border border-white/10'
-                                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                            className={`w-4 h-4 accent-emerald-500 ${
+                              isPartsAssociated ? 'cursor-not-allowed' : 'cursor-pointer'
                             }`}
-                          >
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>
-                              {lockInfo.isLocked
-                                ? 'Blocată (>72h)'
-                                : `Modificabilă încă ${lockInfo.remainingLabel}`}
-                            </span>
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    </button>
-                  </div>
+                          />
+                        </label>
+                      )}
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <span className="hidden lg:inline font-mono text-sm font-bold text-white tabular-nums mr-1">
-                      {priceText}
-                    </span>
-
-                    {offer.d.kind === 'co' && onToggleInspectionPaid && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleInspectionPaid(offer.id)}
-                        title={
-                          lockInfo.isLocked
-                            ? 'Constatarea achitată nu mai poate fi modificată după 72 de ore'
-                            : undefined
-                        }
-                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                          lockInfo.isLocked
-                            ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
-                            : isConfirmed
-                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
-                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
-                        }`}
-                      >
-                        {lockInfo.isLocked ? (
-                          <Lock className="w-3.5 h-3.5" />
-                        ) : isConfirmed ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <Clock className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {lockInfo.isLocked
-                            ? 'Achitată (blocată)'
-                            : isConfirmed
-                              ? 'Achitată'
-                              : 'Marchează achitată'}
-                        </span>
-                      </button>
-                    )}
-
-                    {offer.d.kind !== 'co' && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleAccepted(offer.id)}
-                        title={
-                          lockInfo.isLocked
-                            ? 'Operațiunea acceptată nu mai poate fi modificată după 72 de ore'
-                            : undefined
-                        }
-                        className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                          lockInfo.isLocked
-                            ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
-                            : isConfirmed
-                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
-                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
-                        }`}
-                      >
-                        {lockInfo.isLocked ? (
-                          <Lock className="w-3.5 h-3.5" />
-                        ) : isConfirmed ? (
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                        ) : (
-                          <Clock className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {lockInfo.isLocked
-                            ? 'Acceptată (blocată)'
-                            : isConfirmed
-                              ? 'Acceptată'
-                              : 'Marchează acceptată'}
-                        </span>
-                      </button>
-                    )}
-
-                    {inferOfferKind(offer.d) === 'pt' &&
-                      onSendPartsOfferToLabor &&
-                      (offer.d.lines?.length || 0) > 0 &&
-                      (existingLaborCount > 0 ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => onSendPartsOfferToLabor(offer, 'append')}
-                            title="Adaugă piesele din această comandă peste lucrările din manopera curentă"
-                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-emerald-500/15 border border-emerald-500/40 rounded-md text-emerald-300 hover:bg-emerald-500/25 cursor-pointer whitespace-nowrap"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Manoperă</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
-                            title="Pornește o manoperă nouă doar din această comandă de piese"
-                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 cursor-pointer whitespace-nowrap"
-                          >
-                            <Wrench className="w-3.5 h-3.5" />
-                            <span>Nouă</span>
-                          </button>
-                        </>
-                      ) : (
+                      <div className="flex-1 min-w-0 space-y-1.5">
                         <button
                           type="button"
-                          onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
-                          title="Generează automat lucrările de manoperă pentru această comandă de piese"
-                          className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-[var(--dmy-inset)] border border-emerald-500/40 rounded-md text-emerald-300 hover:bg-emerald-500/15 cursor-pointer whitespace-nowrap"
+                          onClick={() => onOpenOffer(offer)}
+                          className="w-full text-left space-y-1.5 cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400 min-w-0">
+                              {isNested && (
+                                <span className="text-zinc-500 font-mono">↳</span>
+                              )}
+                              <span className="font-semibold text-[#F59E0B]">{kindLabel}</span>
+                              <span>·</span>
+                              <span className="font-mono">{offer.d.date}</span>
+                              {offer.d.plate && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-mono text-zinc-200">{offer.d.plate}</span>
+                                </>
+                              )}
+                              {+offer.d.odo > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="font-mono text-zinc-300">
+                                    {Number(offer.d.odo).toLocaleString('ro-RO')} km
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                            <span className="lg:hidden font-mono text-sm font-bold text-white tabular-nums shrink-0">
+                              {priceText}
+                            </span>
+                          </div>
+
+                          <div className="text-sm font-semibold text-white truncate">
+                            {offer.d.bm || offer.d.car || 'Vehicul nespecificat'}
+                            {offer.d.cli ? ` — ${offer.d.cli}` : ''}
+                          </div>
+
+                          {((offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0) ||
+                            (offer.d.kind === 'co' && offer.used) ||
+                            isPartsAssociated ||
+                            isAcasa ||
+                            isFree ||
+                            assocBadge ||
+                            lockInfo.isAccepted) && (
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px]">
+                              {isAcasa && (
+                                <span className="inline-flex items-center gap-1 font-semibold text-purple-300">
+                                  <Home className="w-3 h-3" />
+                                  <span>
+                                    {inferredKind === 'of' ? 'Manoperă acasă' : 'Mașina mea'}
+                                  </span>
+                                </span>
+                              )}
+                              {isFree && (
+                                <span className="inline-flex items-center gap-1 font-semibold text-sky-300">
+                                  <Gift className="w-3 h-3" />
+                                  <span>Fără costuri (gratis)</span>
+                                </span>
+                              )}
+                              {assocBadge && (
+                                <span
+                                  className={`font-medium ${
+                                    assocBadge.type === 'unlinked'
+                                      ? 'text-amber-300'
+                                      : 'text-emerald-300'
+                                  }`}
+                                >
+                                  {assocBadge.label}
+                                </span>
+                              )}
+                              {isPartsAssociated && (
+                                <span className="font-semibold text-emerald-400">
+                                  Trimis în manoperă ✓
+                                </span>
+                              )}
+                              {offer.d.kind === 'of' && (offer.d.t?.ded || 0) > 0 && (
+                                <span className="font-mono font-semibold text-emerald-400">
+                                  Constatare −{offer.d.t.ded} lei
+                                </span>
+                              )}
+                              {offer.d.kind === 'co' && offer.used && (
+                                <span className="text-zinc-400">
+                                  Scăzută în manoperă
+                                </span>
+                              )}
+                              {lockInfo.isAccepted && (
+                                <span
+                                  className={`inline-flex items-center gap-1 font-mono font-semibold ${
+                                    lockInfo.isLocked ? 'text-zinc-400' : 'text-amber-300'
+                                  }`}
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  <span>
+                                    {lockInfo.isLocked
+                                      ? 'Blocată (>72h)'
+                                      : `Modificabilă încă ${lockInfo.remainingLabel}`}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+
+                        {associatedCount > 0 && !isNested && (
+                          <div className="pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroupKeys((prev) => ({
+                                  ...prev,
+                                  [group.key]: !prev[group.key],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-white/15 bg-white/[0.04] text-zinc-200 hover:border-[#F59E0B] hover:text-white cursor-pointer whitespace-nowrap"
+                            >
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 text-[#F59E0B]" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#F59E0B]" />
+                              )}
+                              <span>
+                                {isExpanded
+                                  ? `Ascunde asociate (${associatedCount})`
+                                  : `Extinde (+${associatedCount} ${
+                                      associatedCount === 1 ? 'asociată' : 'asociate'
+                                    })`}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <span className="hidden lg:inline font-mono text-sm font-bold text-white tabular-nums mr-1">
+                        {priceText}
+                      </span>
+
+                      {offer.d.kind === 'co' && onToggleInspectionPaid && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleInspectionPaid(offer.id)}
+                          title={
+                            lockInfo.isLocked
+                              ? 'Constatarea achitată nu mai poate fi modificată după 72 de ore'
+                              : undefined
+                          }
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            lockInfo.isLocked
+                              ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
+                              : isConfirmed
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
+                                : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
+                          }`}
+                        >
+                          {lockInfo.isLocked ? (
+                            <Lock className="w-3.5 h-3.5" />
+                          ) : isConfirmed ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {lockInfo.isLocked
+                              ? 'Achitată (blocată)'
+                              : isConfirmed
+                                ? 'Achitată'
+                                : 'Marchează achitată'}
+                          </span>
+                        </button>
+                      )}
+
+                      {offer.d.kind !== 'co' && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleAccepted(offer.id)}
+                          title={
+                            lockInfo.isLocked
+                              ? 'Operațiunea acceptată nu mai poate fi modificată după 72 de ore'
+                              : undefined
+                          }
+                          className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            lockInfo.isLocked
+                              ? 'bg-emerald-500/10 text-emerald-300/70 border-emerald-500/25 cursor-not-allowed'
+                              : isConfirmed
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40 cursor-pointer'
+                                : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-white/30 cursor-pointer'
+                          }`}
+                        >
+                          {lockInfo.isLocked ? (
+                            <Lock className="w-3.5 h-3.5" />
+                          ) : isConfirmed ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <Clock className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {lockInfo.isLocked
+                              ? 'Acceptată (blocată)'
+                              : isConfirmed
+                                ? 'Acceptată'
+                                : 'Marchează acceptată'}
+                          </span>
+                        </button>
+                      )}
+
+                      {onToggleUnpaidPersonal && (
+                        <label
+                          title={
+                            inferredKind === 'of'
+                              ? 'Manoperă acasă (mașinile mele — nu intră la încasări clienți)'
+                              : 'Marchează piesele / constatarea pentru mașinile mele (separată în statistici)'
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer select-none ${
+                            isAcasa
+                              ? 'bg-purple-500/20 text-purple-200 border-purple-400/60'
+                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-purple-400/60'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isAcasa}
+                            onChange={() => onToggleUnpaidPersonal(offer.id)}
+                            className="w-3.5 h-3.5 accent-purple-500 cursor-pointer"
+                          />
+                          <span>
+                            {inferredKind === 'of' ? 'Manoperă acasă' : 'Mașina mea'}
+                          </span>
+                        </label>
+                      )}
+
+                      {(inferredKind === 'of' || inferredKind === 'co') && onToggleFreeNoCost && (
+                        <label
+                          title="Document fără costuri / gratis (nu intră la încasări clienți)"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer select-none ${
+                            isFree
+                              ? 'bg-sky-500/20 text-sky-200 border-sky-400/60'
+                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-sky-400/60'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isFree}
+                            onChange={() => onToggleFreeNoCost(offer.id)}
+                            className="w-3.5 h-3.5 accent-sky-400 cursor-pointer"
+                          />
+                          <span>Fără costuri</span>
+                        </label>
+                      )}
+
+                      {inferredKind === 'pt' &&
+                        onSendPartsOfferToLabor &&
+                        (offer.d.lines?.length || 0) > 0 &&
+                        (existingLaborCount > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isPartsAssociated}
+                              onClick={() => onSendPartsOfferToLabor(offer, 'append')}
+                              title={
+                                isPartsAssociated
+                                  ? 'Manopera este deja asociată'
+                                  : 'Adaugă piesele din această comandă peste lucrările din manopera curentă'
+                              }
+                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
+                                isPartsAssociated
+                                  ? 'bg-white/[0.03] border-white/10 text-zinc-500 cursor-not-allowed opacity-60'
+                                  : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer'
+                              }`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Manoperă</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isPartsAssociated}
+                              onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
+                              title={
+                                isPartsAssociated
+                                  ? 'Manopera este deja asociată'
+                                  : 'Pornește o manoperă nouă doar din această comandă de piese'
+                              }
+                              className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs rounded-md border whitespace-nowrap ${
+                                isPartsAssociated
+                                  ? 'bg-white/[0.03] border-white/10 text-zinc-500 cursor-not-allowed opacity-60'
+                                  : 'bg-[var(--dmy-inset)] border-white/15 text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300 cursor-pointer'
+                              }`}
+                            >
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>Nouă</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isPartsAssociated}
+                            onClick={() => onSendPartsOfferToLabor(offer, 'replace')}
+                            title={
+                              isPartsAssociated
+                                ? 'Manopera este deja asociată'
+                                : 'Generează automat lucrările de manoperă pentru această comandă de piese'
+                            }
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap ${
+                              isPartsAssociated
+                                ? 'bg-white/[0.03] border-white/10 text-zinc-500 cursor-not-allowed opacity-60'
+                                : 'bg-[var(--dmy-inset)] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15 cursor-pointer'
+                            }`}
+                          >
+                            <Wrench className="w-3.5 h-3.5" />
+                            <span>→ Manoperă</span>
+                          </button>
+                        ))}
+
+                      {inferredKind === 'pt' && onToggleSentToLabor && (
+                        <button
+                          type="button"
+                          disabled={isPartsAssociated}
+                          onClick={() => onToggleSentToLabor(offer.id)}
+                          title={
+                            isPartsAssociated
+                              ? 'Manopera este deja asociată'
+                              : 'Asociază manual ca trimisă în manoperă'
+                          }
+                          className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                            isPartsAssociated
+                              ? 'bg-emerald-500/10 text-emerald-300/60 border-emerald-500/20 cursor-not-allowed opacity-65'
+                              : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-emerald-500/40 hover:text-emerald-300 cursor-pointer'
+                          }`}
                         >
                           <Wrench className="w-3.5 h-3.5" />
-                          <span>→ Manoperă</span>
+                          <span>{isPartsAssociated ? 'Asociată ✓' : 'Asociază'}</span>
                         </button>
-                      ))}
+                      )}
 
-                    {inferOfferKind(offer.d) === 'pt' && onToggleSentToLabor && (
                       <button
                         type="button"
-                        onClick={() => onToggleSentToLabor(offer.id)}
-                        title={offer.sentToLabor ? 'Anulează asocierea cu manopera' : 'Asociază manual ca trimisă în manoperă'}
-                        className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                          offer.sentToLabor
-                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                            : 'bg-[var(--dmy-inset)] text-zinc-300 border-white/15 hover:border-emerald-500/40 hover:text-emerald-300'
-                        }`}
+                        onClick={() => onOpenOffer(offer)}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
                       >
-                        <Wrench className="w-3.5 h-3.5" />
-                        <span>{offer.sentToLabor ? 'Asociată ✓' : 'Asociază'}</span>
+                        <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
+                        <span className="hidden sm:inline">Deschide / PDF</span>
+                        <span className="sm:hidden">PDF</span>
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => onOpenOffer(offer)}
-                      className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 text-xs bg-[var(--dmy-inset)] border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] cursor-pointer whitespace-nowrap"
-                    >
-                      <FileText className="w-3.5 h-3.5 text-[#F59E0B]" />
-                      <span className="hidden sm:inline">Deschide / PDF</span>
-                      <span className="sm:hidden">PDF</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (lockInfo.isLocked) {
-                          onNotify(
-                            lockInfo.statusLabel === 'Achitată'
-                              ? 'Constatarea achitată nu mai poate fi ștearsă după 72 de ore.'
-                              : 'Operațiunea acceptată nu mai poate fi ștearsă după 72 de ore.'
-                          );
-                          return;
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (lockInfo.isLocked) {
+                            onNotify(
+                              lockInfo.statusLabel === 'Achitată'
+                                ? 'Constatarea achitată nu mai poate fi ștearsă după 72 de ore.'
+                                : 'Operațiunea acceptată nu mai poate fi ștearsă după 72 de ore.'
+                            );
+                            return;
+                          }
+                          if (armedDeleteId === offer.id) {
+                            onDeleteOffer(offer.id);
+                            setArmedDeleteId(null);
+                          } else {
+                            setArmedDeleteId(offer.id);
+                            window.setTimeout(() => setArmedDeleteId(null), 3000);
+                          }
+                        }}
+                        className={`px-2 py-1.5 text-xs rounded-md ${
+                          lockInfo.isLocked
+                            ? 'text-zinc-600 cursor-not-allowed'
+                            : armedDeleteId === offer.id
+                              ? 'bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer'
+                              : 'text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer'
+                        }`}
+                        aria-label={
+                          lockInfo.isLocked
+                            ? 'Operațiune blocată după 72 de ore'
+                            : 'Șterge oferta'
                         }
-                        if (armedDeleteId === offer.id) {
-                          onDeleteOffer(offer.id);
-                          setArmedDeleteId(null);
-                        } else {
-                          setArmedDeleteId(offer.id);
-                          window.setTimeout(() => setArmedDeleteId(null), 3000);
+                        title={
+                          lockInfo.isLocked
+                            ? 'Blocată: nu se poate șterge după 72 de ore'
+                            : 'Șterge oferta'
                         }
-                      }}
-                      className={`px-2 py-1.5 text-xs rounded-md ${
-                        lockInfo.isLocked
-                          ? 'text-zinc-600 cursor-not-allowed'
-                          : armedDeleteId === offer.id
-                            ? 'bg-red-500/20 text-red-400 border border-red-500/40 cursor-pointer'
-                            : 'text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer'
-                      }`}
-                      aria-label={
-                        lockInfo.isLocked
-                          ? 'Operațiune blocată după 72 de ore'
-                          : 'Șterge oferta'
-                      }
-                      title={
-                        lockInfo.isLocked
-                          ? 'Blocată: nu se poate șterge după 72 de ore'
-                          : 'Șterge oferta'
-                      }
-                    >
-                      {lockInfo.isLocked ? (
-                        <Lock className="w-4 h-4" />
-                      ) : armedDeleteId === offer.id ? (
-                        'Șterge?'
-                      ) : (
-                        <Trash2 className="w-4 h-4" />
-                      )}
-                    </button>
+                      >
+                        {lockInfo.isLocked ? (
+                          <Lock className="w-4 h-4" />
+                        ) : armedDeleteId === offer.id ? (
+                          'Șterge?'
+                        ) : (
+                          <Trash2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
                   </div>
+                );
+              };
+
+              return (
+                <div key={group.key}>
+                  {renderOfferRow(group.primary, {
+                    associatedCount: group.associated.length,
+                  })}
+                  {isExpanded &&
+                    group.associated.map((assocOffer) =>
+                      renderOfferRow(assocOffer, { isNested: true })
+                    )}
                 </div>
               );
             })}
@@ -1169,9 +1620,13 @@ export function OffersStatsView({
                       {
                         {
                           all: 'Toate documentele',
-                          of: 'Manoperă',
+                          of: 'Manoperă clienți',
+                          of_acasa: 'Manoperă acasă',
+                          of_free: 'Fără costuri (Gratis)',
+                          mine: 'Mașinile mele (Acasă)',
                           pt: 'Piese',
                           co: 'Constatări',
+                          pt_unlinked: 'Piese fără manoperă',
                         }[kindFilter]
                       }
                       {clientFilter ? ` · Client: ${clientFilter}` : ''}
@@ -1180,19 +1635,19 @@ export function OffersStatsView({
                 </div>
 
                 {/* Summary KPIs */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 border border-zinc-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-zinc-200 bg-zinc-50">
-                  <div className="p-3.5 space-y-0.5">
-                    <div className="text-[11px] text-zinc-500">Încasat / Acceptat total</div>
-                    <div className="font-mono text-lg font-bold text-zinc-950">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-zinc-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-zinc-200 bg-zinc-50">
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[11px] text-zinc-500">Încasat total (Clienți)</div>
+                    <div className="font-mono text-base font-bold text-zinc-950">
                       {formatMoney(stats.totalAcceptedRevenue)} lei
                     </div>
                     <div className="text-[10px] font-mono text-zinc-500">
                       Medie: {formatMoney(stats.avgAcceptedTicket)} lei
                     </div>
                   </div>
-                  <div className="p-3.5 space-y-0.5">
+                  <div className="p-3 space-y-0.5">
                     <div className="text-[11px] text-zinc-500">
-                      Manoperă ({stats.laborAccCount}) · {stats.acceptancePct}%
+                      Manoperă clienți ({stats.laborAccCount}) · {stats.acceptancePct}%
                     </div>
                     <div className="font-mono text-base font-bold text-emerald-700">
                       {stats.laborAccSum.toLocaleString('ro-RO')} lei
@@ -1201,9 +1656,33 @@ export function OffersStatsView({
                       Ore: {formatHoursMinutes(stats.laborAcceptedHours)}
                     </div>
                   </div>
-                  <div className="p-3.5 space-y-0.5">
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[11px] text-purple-700 font-semibold flex items-center gap-1">
+                      <Home className="w-3 h-3 text-purple-700" />
+                      <span>Manoperă acasă</span>
+                    </div>
+                    <div className="font-mono text-base font-bold text-purple-800">
+                      {stats.laborAcasaSum.toLocaleString('ro-RO')} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-purple-600">
+                      Ore: {formatHoursMinutes(stats.laborAcasaHours)} · {stats.laborAcasaCount} devize
+                    </div>
+                  </div>
+                  <div className="p-3 space-y-0.5">
+                    <div className="text-[11px] text-sky-700 font-semibold flex items-center gap-1">
+                      <Gift className="w-3 h-3 text-sky-700" />
+                      <span>Fără costuri</span>
+                    </div>
+                    <div className="font-mono text-base font-bold text-sky-800">
+                      {stats.laborFreeSum.toLocaleString('ro-RO')} lei
+                    </div>
+                    <div className="text-[10px] font-mono text-sky-600">
+                      Ore: {formatHoursMinutes(stats.laborFreeHours)} · {stats.laborFreeCount} lucrări
+                    </div>
+                  </div>
+                  <div className="p-3 space-y-0.5">
                     <div className="text-[11px] text-zinc-500">
-                      Piese acceptate ({stats.partsAccCount})
+                      Piese clienți ({stats.partsAccCount})
                     </div>
                     <div className="font-mono text-base font-bold text-zinc-900">
                       {formatMoney(stats.partsAccSum)} lei
@@ -1212,9 +1691,9 @@ export function OffersStatsView({
                       Profit: +{formatMoney(stats.partsProfitAcc)} lei
                     </div>
                   </div>
-                  <div className="p-3.5 space-y-0.5">
+                  <div className="p-3 space-y-0.5">
                     <div className="text-[11px] text-zinc-500">
-                      Constatări achitate ({stats.inspPaidCount})
+                      Constatări clienți ({stats.inspPaidCount})
                     </div>
                     <div className="font-mono text-base font-bold text-zinc-900">
                       {stats.inspPaidSum.toLocaleString('ro-RO')} lei
@@ -1262,22 +1741,37 @@ export function OffersStatsView({
                     </thead>
                     <tbody className="divide-y divide-zinc-200">
                       {filteredOffers.map((o, idx) => {
+                        const isAcasa = isOfferAcasa(o);
+                        const isFree = isOfferFreeNoCost(o);
                         const kindLabel =
                           o.d.kind === 'co'
-                            ? 'Constatare'
+                            ? isAcasa
+                              ? 'Constatare (Mașina mea)'
+                              : isFree
+                                ? 'Constatare (Fără costuri)'
+                                : 'Constatare'
                             : o.d.kind === 'pt'
-                              ? 'Piese'
-                              : 'Manoperă';
+                              ? isAcasa
+                                ? 'Piese (Mașina mea)'
+                                : 'Piese'
+                              : isAcasa
+                                ? 'Manoperă acasă'
+                                : isFree
+                                  ? 'Manoperă (Fără costuri)'
+                                  : 'Manoperă';
                         const isConfirmed =
                           o.d.kind === 'co' ? !!o.d.paid : !!o.acc;
-                        const statusLabel =
-                          o.d.kind === 'co'
-                            ? o.d.paid
-                              ? 'Achitată'
-                              : 'Neachitată'
-                            : o.acc
-                              ? 'Acceptată'
-                              : 'În așteptare';
+                        const statusLabel = isAcasa
+                          ? 'Mașina mea (Acasă)'
+                          : isFree
+                            ? 'Fără costuri'
+                            : o.d.kind === 'co'
+                              ? o.d.paid
+                                ? 'Achitată'
+                                : 'Neachitată'
+                              : o.acc
+                                ? 'Acceptată'
+                                : 'În așteptare';
                         return (
                           <tr key={o.id} className="hover:bg-zinc-50">
                             <td className="py-2 px-3 font-mono text-zinc-500">
@@ -1305,9 +1799,13 @@ export function OffersStatsView({
                             <td className="py-2 px-3 whitespace-nowrap">
                               <span
                                 className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
-                                  isConfirmed
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : 'bg-zinc-100 text-zinc-600'
+                                  isAcasa
+                                    ? 'bg-purple-100 text-purple-900'
+                                    : isFree
+                                      ? 'bg-sky-100 text-sky-900'
+                                      : isConfirmed
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-zinc-100 text-zinc-600'
                                 }`}
                               >
                                 {statusLabel}

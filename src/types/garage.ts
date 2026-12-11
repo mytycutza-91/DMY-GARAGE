@@ -285,6 +285,9 @@ export interface OfferDocument {
   probs?: string[];
   price?: number;
   paid?: boolean;
+  unpaidPersonal?: boolean;
+  freeNoCost?: boolean;
+  sourcePartsOfferIds?: string[];
   lines?: OfferDocPartLine[];
   t: {
     tot: number;
@@ -319,5 +322,7 @@ export interface SavedOffer {
   used?: boolean;
   usedK?: string[];
   sentToLabor?: boolean;
+  unpaidPersonal?: boolean;
+  freeNoCost?: boolean;
   d: OfferDocument;
 }

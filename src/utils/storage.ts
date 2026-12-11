@@ -1,6 +1,8 @@
 import {
   DEFAULT_SETTINGS,
   MANUFACTURERS_DEFAULT,
+  normalizePlateOrVin,
+  normalizeText,
   type CatalogCategory,
 } from '../data/catalog';
 import { INITIAL_BACKUP_SEED } from '../data/initialBackupSeed';
@@ -39,6 +41,8 @@ const KEYS = {
   customFluids: 'dmy_custom_fluids',
   partsCatalog: 'dmy_piese_catalog',
   seedFlag: 'dmy_seed_copie_2026_12_09_v1',
+  insp100MigrationFlag: 'dmy_co_val_100_2026_12_11_v1',
+  dobrinCoFreeAndRecoverPtFlag: 'dmy_dobrin_free_and_recover_pt_2026_12_11_v1',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -735,9 +739,88 @@ export function mergeGarageBackup(
 export function seedInitialBackupOnce(): void {
   if (typeof window === 'undefined') return;
   try {
-    if (window.localStorage.getItem(KEYS.seedFlag) === 'done') return;
-    mergeGarageBackup(JSON.stringify(INITIAL_BACKUP_SEED), { overwriteSettings: true });
-    window.localStorage.setItem(KEYS.seedFlag, 'done');
+    if (window.localStorage.getItem(KEYS.seedFlag) !== 'done') {
+      mergeGarageBackup(JSON.stringify(INITIAL_BACKUP_SEED), { overwriteSettings: true });
+      window.localStorage.setItem(KEYS.seedFlag, 'done');
+    }
+    if (window.localStorage.getItem(KEYS.insp100MigrationFlag) !== 'done') {
+      const existingOffers = loadOffers();
+      let changed = false;
+      const updatedOffers = existingOffers.map((o) => {
+        if (inferOfferKind(o.d) !== 'co') return o;
+        if (o.d.price === 100 && o.d.t?.tot === 100) return o;
+        changed = true;
+        return {
+          ...o,
+          d: {
+            ...o.d,
+            price: 100,
+            t: {
+              ...o.d.t,
+              tot: 100,
+              dsc: 0,
+            },
+          },
+        };
+      });
+      if (changed) {
+        saveOffers(updatedOffers);
+      }
+      const curSettings = loadSettings();
+      if (!curSettings.cpr) {
+        saveSettings({ ...curSettings, cpr: 100 });
+      }
+      window.localStorage.setItem(KEYS.insp100MigrationFlag, 'done');
+    }
+    if (window.localStorage.getItem(KEYS.dobrinCoFreeAndRecoverPtFlag) !== 'done') {
+      const existingOffers = loadOffers();
+      const laborOffers = existingOffers.filter((o) => inferOfferKind(o.d) === 'of');
+      const hasMatchingLaborForParts = (pt: SavedOffer) => {
+        const ptPlate = normalizePlateOrVin(pt.d.plate);
+        const ptVin = normalizePlateOrVin(pt.d.vin);
+        return laborOffers.some((lab) => {
+          if (lab.d.sourcePartsOfferIds?.includes(pt.id)) return true;
+          if (pt.carId && lab.carId && pt.carId === lab.carId) return true;
+          const lp = normalizePlateOrVin(lab.d.plate);
+          if (ptPlate && lp && ptPlate === lp) return true;
+          const lv = normalizePlateOrVin(lab.d.vin);
+          if (ptVin && lv && ptVin === lv) return true;
+          return false;
+        });
+      };
+
+      let changed = false;
+      const updatedOffers = existingOffers.map((o) => {
+        const k = inferOfferKind(o.d);
+        if (k === 'co' && normalizeText(o.d.cli).trim() === 'dobrin gheorghe') {
+          if (!o.freeNoCost || !o.d.freeNoCost || o.unpaidPersonal || o.d.unpaidPersonal) {
+            changed = true;
+            return {
+              ...o,
+              freeNoCost: true,
+              unpaidPersonal: false,
+              d: {
+                ...o.d,
+                freeNoCost: true,
+                unpaidPersonal: false,
+              },
+            };
+          }
+        }
+        if (k === 'pt' && o.sentToLabor && !hasMatchingLaborForParts(o)) {
+          changed = true;
+          return {
+            ...o,
+            sentToLabor: false,
+          };
+        }
+        return o;
+      });
+      if (changed) {
+        saveOffers(updatedOffers);
+      }
+      window.localStorage.setItem(KEYS.dobrinCoFreeAndRecoverPtFlag, 'done');
+    }
   } catch {
     // Ignore storage issues
   }

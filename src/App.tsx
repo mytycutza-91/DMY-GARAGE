@@ -157,13 +157,14 @@ const NAV_ITEMS: { id: AppSection; label: string; icon: typeof Wrench }[] = [
   { id: 'oferte', label: 'Oferte & Situație', icon: BarChart3 },
 ];
 
-type ThemeMood = 'atelier' | 'warm' | 'sage' | 'steel';
+type ThemeMood = 'atelier' | 'warm' | 'sage' | 'steel' | 'offroad';
 
-const THEME_MOODS: { id: ThemeMood; label: string; swatch: string }[] = [
+const THEME_MOODS: { id: ThemeMood; label: string; swatch: string; bgImage?: string }[] = [
   { id: 'atelier', label: 'Atelier Albastru', swatch: '#283A54' },
   { id: 'warm', label: 'Garaj Cald', swatch: '#3B3242' },
   { id: 'sage', label: 'Service Verde', swatch: '#243C38' },
   { id: 'steel', label: 'Gri Modern', swatch: '#2D3440' },
+  { id: 'offroad', label: 'Off-Road (Nissan)', swatch: '#5A6B3C', bgImage: '/assets/aistudio/image_7d49cffe_7edf8e4d.jpg' },
 ];
 
 export default function App() {
@@ -185,10 +186,18 @@ export default function App() {
   const [customObd, setCustomObd] = useState<CustomObdCode[]>(loadCustomObd);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [phoneNotifEnabled, setPhoneNotifEnabled] = useState<boolean>(loadPhoneNotifEnabled);
+  const [customBgImage, setCustomBgImage] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('dmy_custom_bg_img') || '';
+    } catch {
+      return '';
+    }
+  });
+
   const [themeMood, setThemeMood] = useState<ThemeMood>(() => {
     try {
       const saved = window.localStorage.getItem('dmy_theme_mood') as ThemeMood | null;
-      return saved && ['atelier', 'warm', 'sage', 'steel'].includes(saved) ? saved : 'atelier';
+      return saved && ['atelier', 'warm', 'sage', 'steel', 'offroad'].includes(saved) ? saved : 'atelier';
     } catch {
       return 'atelier';
     }
@@ -202,6 +211,18 @@ export default function App() {
       // Ignore
     }
   }, [themeMood]);
+
+  useEffect(() => {
+    try {
+      if (customBgImage) {
+        window.localStorage.setItem('dmy_custom_bg_img', customBgImage);
+      } else {
+        window.localStorage.removeItem('dmy_custom_bg_img');
+      }
+    } catch {
+      // Ignore
+    }
+  }, [customBgImage]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -271,8 +292,16 @@ export default function App() {
   const [partsCatalog, setPartsCatalog] = useState<ImportedCatalogPart[]>(loadPartsCatalog);
   const [partsMarkupPct, setPartsMarkupPct] = useState<number>(loadPartsMarkup);
 
-  // Undo history for work items & parts
-  const [undoStack, setUndoStack] = useState<{ items: WorkItem[]; parts: PartLine[] }[]>([]);
+  // Undo history for work items, parts, and parts-to-labor conversions
+  const [undoStack, setUndoStack] = useState<
+    {
+      items: WorkItem[];
+      parts: PartLine[];
+      revertedPartsOfferIds?: string[];
+      prevSection?: AppSection;
+    }[]
+  >([]);
+  const [pendingSourcePartsOfferIds, setPendingSourcePartsOfferIds] = useState<string[]>([]);
 
   // Active Document Preview & Toast
   const [previewDoc, setPreviewDoc] = useState<OfferDocument | null>(null);
@@ -310,6 +339,22 @@ export default function App() {
     setUndoStack((prev) => prev.slice(0, -1));
     setItems(last.items);
     setParts(last.parts);
+
+    if (last.revertedPartsOfferIds && last.revertedPartsOfferIds.length > 0) {
+      const revertSet = new Set(last.revertedPartsOfferIds);
+      const nextOffers = savedOffers.map((o) =>
+        revertSet.has(o.id) ? { ...o, sentToLabor: false } : o
+      );
+      setSavedOffers(nextOffers);
+      saveOffers(nextOffers);
+      setPendingSourcePartsOfferIds((prev) => prev.filter((id) => !revertSet.has(id)));
+      if (last.prevSection) {
+        setSection(last.prevSection);
+      }
+      notify('Modificare anulată — oferta de piese a revenit la „Piese fără manoperă”.');
+      return;
+    }
+
     notify('Modificare anulată.');
   };
 
@@ -469,14 +514,23 @@ export default function App() {
     carLabel: string,
     skippedHardwareCount: number,
     mode: 'replace' | 'append' = 'replace',
-    ordersCount = 1
+    ordersCount = 1,
+    extraUndo?: { revertedPartsOfferIds?: string[]; prevSection?: AppSection }
   ) => {
     if (convertedItems.length === 0) {
       notify('Nu există piese de convertit în manoperă.');
       return;
     }
 
-    setUndoStack((prev) => [...prev.slice(-24), { items, parts }]);
+    setUndoStack((prev) => [
+      ...prev.slice(-24),
+      {
+        items,
+        parts,
+        revertedPartsOfferIds: extraUndo?.revertedPartsOfferIds,
+        prevSection: extraUndo?.prevSection,
+      },
+    ]);
 
     const extraNote =
       skippedHardwareCount > 0 ? ' (accesoriile incluse în revizie au fost grupate)' : '';
@@ -541,13 +595,20 @@ export default function App() {
     });
     const carLabel = offer.d.plate || offer.d.bm || offer.d.car;
 
+    const newlySentIds = offer.sentToLabor ? [] : [offer.id];
     const nextOffers = savedOffers.map((o) =>
       o.id === offer.id ? { ...o, sentToLabor: true } : o
     );
     setSavedOffers(nextOffers);
     saveOffers(nextOffers);
+    setPendingSourcePartsOfferIds((prev) =>
+      mode === 'append' ? Array.from(new Set([...prev, offer.id])) : [offer.id]
+    );
 
-    applyPartsConversionToLabor(conv.items, carLabel, conv.skippedHardwareCount, mode);
+    applyPartsConversionToLabor(conv.items, carLabel, conv.skippedHardwareCount, mode, 1, {
+      revertedPartsOfferIds: newlySentIds,
+      prevSection: section,
+    });
   };
 
   const handleSendMultiplePartsOffersToLabor = (
@@ -575,27 +636,100 @@ export default function App() {
     const carLabel = primary.d.plate || primary.d.bm || primary.d.car;
 
     const ids = new Set(valid.map((o) => o.id));
+    const newlySentIds = valid.filter((o) => !o.sentToLabor).map((o) => o.id);
     const nextOffers = savedOffers.map((o) =>
       ids.has(o.id) ? { ...o, sentToLabor: true } : o
     );
     setSavedOffers(nextOffers);
     saveOffers(nextOffers);
+    setPendingSourcePartsOfferIds((prev) =>
+      mode === 'append' ? Array.from(new Set([...prev, ...valid.map((o) => o.id)])) : valid.map((o) => o.id)
+    );
 
     applyPartsConversionToLabor(
       conv.items,
       carLabel,
       conv.skippedHardwareCount,
       mode,
-      valid.length
+      valid.length,
+      {
+        revertedPartsOfferIds: newlySentIds,
+        prevSection: section,
+      }
     );
   };
 
   const handleToggleOfferSentToLabor = (id: string) => {
+    const target = savedOffers.find((o) => o.id === id);
+    if (!target || target.sentToLabor) return;
     const nextOffers = savedOffers.map((o) =>
-      o.id === id ? { ...o, sentToLabor: !o.sentToLabor } : o
+      o.id === id ? { ...o, sentToLabor: true } : o
     );
     setSavedOffers(nextOffers);
     saveOffers(nextOffers);
+    notify('Comanda de piese a fost asociată cu manopera.');
+  };
+
+  const handleToggleOfferUnpaidPersonal = (id: string) => {
+    let nextState = false;
+    let docKind: 'of' | 'co' | 'pt' = 'of';
+    const nextOffers = savedOffers.map((o) => {
+      if (o.id !== id) return o;
+      docKind = o.d.kind;
+      nextState = !Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      const nextFree = nextState ? false : Boolean(o.freeNoCost || o.d.freeNoCost);
+      return {
+        ...o,
+        unpaidPersonal: nextState,
+        freeNoCost: nextFree,
+        d: { ...o.d, unpaidPersonal: nextState, freeNoCost: nextFree },
+      };
+    });
+    setSavedOffers(nextOffers);
+    saveOffers(nextOffers);
+    if (previewOfferId === id && previewDoc) {
+      setPreviewDoc({
+        ...previewDoc,
+        unpaidPersonal: nextState,
+        freeNoCost: nextState ? false : previewDoc.freeNoCost,
+      });
+    }
+    notify(
+      nextState
+        ? docKind === 'of'
+          ? 'Marcată ca manoperă acasă (mașina mea).'
+          : 'Marcată ca mașina mea (separată în statistici).'
+        : 'Mutată înapoi la clienți.'
+    );
+  };
+
+  const handleToggleOfferFreeNoCost = (id: string) => {
+    let nextState = false;
+    const nextOffers = savedOffers.map((o) => {
+      if (o.id !== id) return o;
+      nextState = !Boolean(o.freeNoCost || o.d.freeNoCost);
+      const nextPersonal = nextState ? false : Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      return {
+        ...o,
+        freeNoCost: nextState,
+        unpaidPersonal: nextPersonal,
+        d: { ...o.d, freeNoCost: nextState, unpaidPersonal: nextPersonal },
+      };
+    });
+    setSavedOffers(nextOffers);
+    saveOffers(nextOffers);
+    if (previewOfferId === id && previewDoc) {
+      setPreviewDoc({
+        ...previewDoc,
+        freeNoCost: nextState,
+        unpaidPersonal: nextState ? false : previewDoc.unpaidPersonal,
+      });
+    }
+    notify(
+      nextState
+        ? 'Marcată ca lucrare fără costuri (gratis).'
+        : 'Starea „Fără costuri” a fost anulată.'
+    );
   };
 
   const handleUpdateCar = (updated: SavedCar) => {
@@ -752,6 +886,8 @@ export default function App() {
       rE: settings.rE,
       ded: dedList.map(({ date, price, n }) => ({ date, price, n })),
       dedKeys: dedList.map((d) => d.key),
+      sourcePartsOfferIds:
+        pendingSourcePartsOfferIds.length > 0 ? pendingSourcePartsOfferIds : undefined,
       t: {
         tot: calc.totalPrice,
         work: calc.workHours,
@@ -780,6 +916,8 @@ export default function App() {
   const handleSaveOfferFromPreview = (options?: {
     customIsoDate?: string;
     markAccepted?: boolean;
+    unpaidPersonal?: boolean;
+    freeNoCost?: boolean;
   }) => {
     if (!previewDoc) return;
     if (previewOfferId) {
@@ -793,7 +931,17 @@ export default function App() {
       : NaN;
     const offerTs = Number.isFinite(parsedCustomTs) ? parsedCustomTs : Date.now();
     const formattedDate = customIso ? formatDateRo(customIso) : previewDoc.date;
-    const docToSave: OfferDocument = { ...previewDoc, date: formattedDate };
+    const isUnpaidPersonal = Boolean(options?.unpaidPersonal || previewDoc.unpaidPersonal);
+    const isFreeNoCost =
+      !isUnpaidPersonal && (previewDoc.kind === 'of' || previewDoc.kind === 'co')
+        ? Boolean(options?.freeNoCost || previewDoc.freeNoCost)
+        : false;
+    const docToSave: OfferDocument = {
+      ...previewDoc,
+      date: formattedDate,
+      unpaidPersonal: isUnpaidPersonal,
+      freeNoCost: isFreeNoCost,
+    };
 
     const newId = String(Date.now());
     const isMarkAccepted = docToSave.kind !== 'co' ? Boolean(options?.markAccepted) : false;
@@ -805,6 +953,8 @@ export default function App() {
       acc: isMarkAccepted,
       accAt: isMarkAccepted ? Date.now() : undefined,
       paidAt: isMarkPaid ? Date.now() : undefined,
+      unpaidPersonal: isUnpaidPersonal,
+      freeNoCost: isFreeNoCost,
       d: docToSave,
     };
 
@@ -840,6 +990,7 @@ export default function App() {
     setActiveCarId(null);
     setDeductedKeys({});
     setItems([]);
+    setPendingSourcePartsOfferIds([]);
     setParts([]);
     setConsumables([]);
     setInspChecks([]);
@@ -971,12 +1122,50 @@ export default function App() {
       });
     }
 
+    let reactivatedParts = false;
+    const sourcePartsIds = new Set<string>(
+      (deleted?.d?.sourcePartsOfferIds as string[] | undefined) || []
+    );
+    if (deleted?.d?.kind === 'of') {
+      const stillReferenced = new Set<string>();
+      const remainingLabors = next.filter((o) => o.d.kind === 'of');
+      remainingLabors.forEach((o) => {
+        if (Array.isArray(o.d.sourcePartsOfferIds)) {
+          o.d.sourcePartsOfferIds.forEach((pid) => stillReferenced.add(pid));
+        }
+      });
+      const sameVeh = (a: SavedOffer, b: SavedOffer) => {
+        if (a.carId && b.carId && a.carId === b.carId) return true;
+        const ap = normalizePlateOrVin(a.d.plate);
+        const bp = normalizePlateOrVin(b.d.plate);
+        if (ap && bp && ap === bp) return true;
+        const av = normalizePlateOrVin(a.d.vin);
+        const bv = normalizePlateOrVin(b.d.vin);
+        return Boolean(av && bv && av === bv);
+      };
+      next = next.map((o) => {
+        if (o.d.kind !== 'pt' || !o.sentToLabor || stillReferenced.has(o.id)) return o;
+        const matchedExplicit = sourcePartsIds.has(o.id);
+        const matchedVehicleAndNoOtherLabor =
+          sameVeh(o, deleted) && !remainingLabors.some((lab) => sameVeh(o, lab));
+        if (matchedExplicit || matchedVehicleAndNoOtherLabor) {
+          reactivatedParts = true;
+          return { ...o, sentToLabor: false };
+        }
+        return o;
+      });
+    }
+
     setSavedOffers(next);
     saveOffers(next);
     notify(
-      reactivatedInspection
-        ? 'Ofertă ștearsă. Constatarea a redevenit activă pentru scădere.'
-        : 'Document șters.'
+      reactivatedInspection && reactivatedParts
+        ? 'Ofertă ștearsă. Constatarea și piese au redevenit active.'
+        : reactivatedInspection
+          ? 'Ofertă ștearsă. Constatarea a redevenit activă pentru scădere.'
+          : reactivatedParts
+            ? 'Ofertă ștearsă. Piese au revenit în „Piese fără manoperă”.'
+            : 'Document șters.'
     );
   };
 
@@ -1106,11 +1295,20 @@ export default function App() {
 
         <div className="p-4 border-t border-white/10 space-y-3 text-xs text-zinc-400">
           <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
-              <Palette className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Fundal prietenos</span>
+            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 text-[#F59E0B]" />
+                <span>Fundal & Teme</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setThemeMood(themeMood === 'offroad' ? 'atelier' : 'offroad')}
+                className="text-[10px] text-amber-400 hover:underline cursor-pointer"
+              >
+                {themeMood === 'offroad' ? 'Revino la atelier' : 'Activează fundal Off-Road 🚙'}
+              </button>
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-5 gap-1.5">
               {THEME_MOODS.map((m) => (
                 <button
                   key={m.id}
@@ -1126,6 +1324,45 @@ export default function App() {
                   aria-label={`Fundal ${m.label}`}
                 />
               ))}
+            </div>
+
+            <div className="pt-2 space-y-1.5 border-t border-white/10">
+              <label className="block text-[11px] font-medium text-zinc-300">
+                Pune propria imagine de fundal:
+              </label>
+              <div className="flex items-center gap-2">
+                <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white/5 border border-white/15 rounded-md text-zinc-200 hover:border-[#F59E0B] hover:text-white cursor-pointer truncate">
+                  <span>{customBgImage ? 'Schimbă imaginea...' : 'Încarcă fișier foto'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = (ev) => {
+                        const res = ev.target?.result;
+                        if (typeof res === 'string') {
+                          setCustomBgImage(res);
+                          setThemeMood('offroad');
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+                {customBgImage && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomBgImage('')}
+                    className="px-2 py-1.5 text-xs text-red-400 hover:text-red-300 bg-white/5 border border-white/15 rounded-md cursor-pointer"
+                    title="Șterge imaginea custom"
+                  >
+                    Șterge
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1502,6 +1739,8 @@ export default function App() {
                 onSendPartsOfferToLabor={handleSendPartsOfferToLabor}
                 onSendMultiplePartsOffersToLabor={handleSendMultiplePartsOffersToLabor}
                 onToggleSentToLabor={handleToggleOfferSentToLabor}
+                onToggleUnpaidPersonal={handleToggleOfferUnpaidPersonal}
+                onToggleFreeNoCost={handleToggleOfferFreeNoCost}
                 onDeleteOffer={handleDeleteOffer}
                 settings={settings}
                 onChangeSettings={handleSettingsChange}
@@ -1588,6 +1827,37 @@ export default function App() {
                     if (!match) return false;
                     return match.d.kind === 'co' ? Boolean(match.d.paid) : Boolean(match.acc);
                   })()
+                : false
+            }
+            isUnpaidPersonal={
+              previewOfferId
+                ? (() => {
+                    const match = savedOffers.find((o) => o.id === previewOfferId);
+                    return Boolean(match?.unpaidPersonal || match?.d.unpaidPersonal);
+                  })()
+                : Boolean(previewDoc.unpaidPersonal)
+            }
+            onToggleUnpaidPersonal={
+              previewOfferId
+                ? () => handleToggleOfferUnpaidPersonal(previewOfferId)
+                : undefined
+            }
+            isFreeNoCost={
+              previewOfferId
+                ? (() => {
+                    const match = savedOffers.find((o) => o.id === previewOfferId);
+                    return Boolean(match?.freeNoCost || match?.d.freeNoCost);
+                  })()
+                : Boolean(previewDoc.freeNoCost)
+            }
+            onToggleFreeNoCost={
+              previewOfferId
+                ? () => handleToggleOfferFreeNoCost(previewOfferId)
+                : undefined
+            }
+            isSentToLabor={
+              previewOfferId
+                ? Boolean(savedOffers.find((o) => o.id === previewOfferId)?.sentToLabor)
                 : false
             }
             acceptedLockInfo={

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Calendar, Check, CheckCircle2, Clock, Edit3, Lock, Printer, Save, Wrench, X } from 'lucide-react';
+import { Calendar, Check, CheckCircle2, Clock, Edit3, Gift, Home, Lock, Printer, Save, Wrench, X } from 'lucide-react';
 import { formatDateRo, formatHoursMinutes, formatMoney } from '../data/catalog';
 import type { OfferDocument } from '../types/garage';
 import type { AcceptedLockInfo } from '../utils/offerLock';
@@ -9,12 +9,19 @@ import { DmyGarageLogo } from './DmyGarageLogo';
 export interface SaveOfferOptions {
   customIsoDate?: string;
   markAccepted?: boolean;
+  unpaidPersonal?: boolean;
+  freeNoCost?: boolean;
 }
 
 interface DocumentModalProps {
   doc: OfferDocument | null;
   alreadySaved: boolean;
   isConfirmed?: boolean;
+  isUnpaidPersonal?: boolean;
+  onToggleUnpaidPersonal?: () => void;
+  isFreeNoCost?: boolean;
+  onToggleFreeNoCost?: () => void;
+  isSentToLabor?: boolean;
   acceptedLockInfo?: AcceptedLockInfo;
   allowBackdateEntry?: boolean;
   onClose: () => void;
@@ -37,6 +44,11 @@ export function DocumentModal({
   doc,
   alreadySaved,
   isConfirmed = false,
+  isUnpaidPersonal = false,
+  onToggleUnpaidPersonal,
+  isFreeNoCost = false,
+  onToggleFreeNoCost,
+  isSentToLabor = false,
   acceptedLockInfo,
   allowBackdateEntry = false,
   onClose,
@@ -48,6 +60,13 @@ export function DocumentModal({
 }: DocumentModalProps) {
   const [customIsoDate, setCustomIsoDate] = useState<string>(getTodayIso);
   const [markAccepted, setMarkAccepted] = useState<boolean>(false);
+  const [unpaidPersonal, setUnpaidPersonal] = useState<boolean>(() =>
+    Boolean(isUnpaidPersonal || doc?.unpaidPersonal)
+  );
+  const [freeNoCost, setFreeNoCost] = useState<boolean>(() =>
+    !Boolean(isUnpaidPersonal || doc?.unpaidPersonal) &&
+    Boolean(isFreeNoCost || doc?.freeNoCost)
+  );
   const [editingOdo, setEditingOdo] = useState<boolean>(false);
   const [odoDraft, setOdoDraft] = useState<string>('');
 
@@ -55,9 +74,12 @@ export function DocumentModal({
     if (!doc) return;
     setCustomIsoDate(getTodayIso());
     setMarkAccepted(false);
+    const nextPersonal = Boolean(isUnpaidPersonal || doc.unpaidPersonal);
+    setUnpaidPersonal(nextPersonal);
+    setFreeNoCost(!nextPersonal && Boolean(isFreeNoCost || doc.freeNoCost));
     setEditingOdo(false);
     setOdoDraft(doc.odo || '');
-  }, [doc]);
+  }, [doc, isUnpaidPersonal, isFreeNoCost]);
 
   useEffect(() => {
     if (!doc) return;
@@ -92,15 +114,21 @@ export function DocumentModal({
       ? formatDateRo(customIsoDate)
       : doc.date;
 
+  const activeAcasa = alreadySaved
+    ? Boolean(isUnpaidPersonal || doc.unpaidPersonal)
+    : unpaidPersonal;
+  const activeFree =
+    !activeAcasa &&
+    (doc.kind === 'of' || doc.kind === 'co') &&
+    (alreadySaved ? Boolean(isFreeNoCost || doc.freeNoCost) : freeNoCost);
+
   const handleSave = () => {
-    onSaveOffer(
-      allowBackdateEntry
-        ? {
-            customIsoDate: customIsoDate || undefined,
-            markAccepted,
-          }
-        : undefined
-    );
+    onSaveOffer({
+      customIsoDate: allowBackdateEntry && customIsoDate ? customIsoDate : undefined,
+      markAccepted: doc.kind !== 'co' ? markAccepted : undefined,
+      unpaidPersonal,
+      freeNoCost: (doc.kind === 'of' || doc.kind === 'co') && !unpaidPersonal ? freeNoCost : undefined,
+    });
   };
 
   const handlePrintPdf = () => {
@@ -123,6 +151,18 @@ export function DocumentModal({
         <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[var(--dmy-card)] text-white border-b border-white/10">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-sm font-semibold">Previzualizare document A4</span>
+            {activeAcasa && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-purple-300">
+                <Home className="w-3 h-3 text-purple-300" />
+                <span>{doc.kind === 'of' ? 'Manoperă acasă' : 'Mașina mea'}</span>
+              </span>
+            )}
+            {activeFree && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-300">
+                <Gift className="w-3 h-3 text-sky-300" />
+                <span>Fără costuri</span>
+              </span>
+            )}
             {alreadySaved && acceptedLockInfo?.isAccepted && (
               <span
                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-mono font-semibold ${
@@ -141,6 +181,50 @@ export function DocumentModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {alreadySaved && onToggleUnpaidPersonal && (
+              <button
+                type="button"
+                onClick={onToggleUnpaidPersonal}
+                title={
+                  doc.kind === 'of'
+                    ? 'Marchează ca manoperă acasă pentru mașinile mele (contorizată separat)'
+                    : 'Marchează ca mașina mea (separată în statistici)'
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                  activeAcasa
+                    ? 'bg-purple-500/25 text-purple-200 border-purple-400/60 shadow-sm'
+                    : 'bg-white/5 text-zinc-300 border-white/20 hover:border-purple-400 hover:text-purple-200'
+                }`}
+              >
+                <Home className="w-3.5 h-3.5 text-purple-300" />
+                <span>
+                  {doc.kind === 'of'
+                    ? activeAcasa
+                      ? 'Manoperă acasă ✓'
+                      : 'Manoperă acasă'
+                    : activeAcasa
+                      ? 'Mașina mea ✓'
+                      : 'Mașina mea'}
+                </span>
+              </button>
+            )}
+
+            {alreadySaved && (doc.kind === 'of' || doc.kind === 'co') && onToggleFreeNoCost && (
+              <button
+                type="button"
+                onClick={onToggleFreeNoCost}
+                title="Marchează ca fără costuri / gratis (contorizată separat)"
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors cursor-pointer whitespace-nowrap ${
+                  activeFree
+                    ? 'bg-sky-500/25 text-sky-200 border-sky-400/60 shadow-sm'
+                    : 'bg-white/5 text-zinc-300 border-white/20 hover:border-sky-400 hover:text-sky-200'
+                }`}
+              >
+                <Gift className="w-3.5 h-3.5 text-sky-300" />
+                <span>{activeFree ? 'Fără costuri ✓' : 'Fără costuri'}</span>
+              </button>
+            )}
+
             {alreadySaved && onToggleConfirmed && (
               <button
                 type="button"
@@ -179,16 +263,36 @@ export function DocumentModal({
                 <>
                   <button
                     type="button"
+                    disabled={isSentToLabor}
                     onClick={() => onSendPartsToLabor('append')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                    title={
+                      isSentToLabor
+                        ? 'Această comandă de piese este deja asociată cu manopera'
+                        : 'Adaugă piesele la manopera curentă'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                      isSentToLabor
+                        ? 'border-white/10 bg-white/5 text-zinc-500 cursor-not-allowed opacity-50'
+                        : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer'
+                    }`}
                   >
                     <Wrench className="w-3.5 h-3.5" />
                     <span>+ Adaugă la manoperă</span>
                   </button>
                   <button
                     type="button"
+                    disabled={isSentToLabor}
                     onClick={() => onSendPartsToLabor('replace')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-white/15 bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                    title={
+                      isSentToLabor
+                        ? 'Această comandă de piese este deja asociată cu manopera'
+                        : 'Pornește o manoperă nouă'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border whitespace-nowrap ${
+                      isSentToLabor
+                        ? 'border-white/10 bg-white/5 text-zinc-500 cursor-not-allowed opacity-50'
+                        : 'border-white/15 bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer'
+                    }`}
                   >
                     <span>Manoperă nouă</span>
                   </button>
@@ -196,11 +300,21 @@ export function DocumentModal({
               ) : (
                 <button
                   type="button"
+                  disabled={isSentToLabor}
                   onClick={() => onSendPartsToLabor('replace')}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                  title={
+                    isSentToLabor
+                      ? 'Această comandă de piese este deja asociată cu manopera'
+                      : 'Generează manopera pentru această comandă'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                    isSentToLabor
+                      ? 'border-white/10 bg-white/5 text-zinc-500 cursor-not-allowed opacity-50'
+                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 cursor-pointer'
+                  }`}
                 >
                   <Wrench className="w-3.5 h-3.5" />
-                  <span>→ Manoperă</span>
+                  <span>{isSentToLabor ? 'Asociată cu manopera ✓' : '→ Manoperă'}</span>
                 </button>
               ))}
 
@@ -233,36 +347,121 @@ export function DocumentModal({
           </div>
         </div>
 
-        {/* Optional Backdate & Status Bar for Historical Entries */}
-        {!alreadySaved && allowBackdateEntry && (
+        {/* Optional Backdate & Status Bar for Historical Entries / Save Options */}
+        {!alreadySaved && (
           <div className="no-print flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 bg-[var(--dmy-inset)] text-zinc-200 border-b border-white/10 text-xs">
-            <label className="inline-flex items-center gap-2">
-              <Calendar className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span className="text-zinc-300">Data lucrării / ofertei:</span>
-              <input
-                type="date"
-                value={customIsoDate}
-                onChange={(e) => setCustomIsoDate(e.target.value)}
-                className="px-2.5 py-1 text-xs font-mono bg-[var(--dmy-card)] border border-white/20 rounded text-white focus:outline-none focus:border-[#F59E0B]"
-              />
-            </label>
+            {allowBackdateEntry ? (
+              <label className="inline-flex items-center gap-2">
+                <Calendar className="w-3.5 h-3.5 text-[#F59E0B]" />
+                <span className="text-zinc-300">Data lucrării / ofertei:</span>
+                <input
+                  type="date"
+                  value={customIsoDate}
+                  onChange={(e) => setCustomIsoDate(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-mono bg-[var(--dmy-card)] border border-white/20 rounded text-white focus:outline-none focus:border-[#F59E0B]"
+                />
+              </label>
+            ) : (
+              <span className="text-zinc-400 font-medium">Opțiuni salvare document:</span>
+            )}
 
-            {doc.kind !== 'co' && (
-              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <div className="flex flex-wrap items-center gap-4">
+              {allowBackdateEntry && doc.kind !== 'co' && (
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={markAccepted}
+                    onChange={(e) => setMarkAccepted(e.target.checked)}
+                    className="accent-[#F59E0B] w-3.5 h-3.5"
+                  />
+                  <span>Marchează direct ca acceptată / efectuată</span>
+                </label>
+              )}
+
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-purple-300 font-semibold hover:text-purple-200">
                 <input
                   type="checkbox"
-                  checked={markAccepted}
-                  onChange={(e) => setMarkAccepted(e.target.checked)}
-                  className="accent-[#F59E0B] w-3.5 h-3.5"
+                  checked={unpaidPersonal}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setUnpaidPersonal(checked);
+                    if (checked) setFreeNoCost(false);
+                  }}
+                  className="accent-purple-500 w-3.5 h-3.5 rounded cursor-pointer"
                 />
-                <span>Marchează direct ca acceptată / efectuată</span>
+                <Home className="w-3.5 h-3.5 text-purple-400" />
+                <span>
+                  {doc.kind === 'of'
+                    ? 'Manoperă acasă (mașina mea)'
+                    : 'Mașina mea (separă în statistici)'}
+                </span>
               </label>
-            )}
+
+              {(doc.kind === 'of' || doc.kind === 'co') && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-sky-300 font-semibold hover:text-sky-200">
+                  <input
+                    type="checkbox"
+                    checked={freeNoCost}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setFreeNoCost(checked);
+                      if (checked) setUnpaidPersonal(false);
+                    }}
+                    className="accent-sky-500 w-3.5 h-3.5 rounded cursor-pointer"
+                  />
+                  <Gift className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Fără costuri (gratis)</span>
+                </label>
+              )}
+            </div>
           </div>
         )}
 
         {/* Printable A4 Sheet */}
         <div className="p-6 sm:p-10 space-y-6">
+          {/* Own-car / Acasă banner */}
+          {activeAcasa && (
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-purple-50 border border-purple-200 rounded-lg text-purple-900 text-xs">
+              <div className="flex items-center gap-2.5">
+                <Home className="w-4 h-4 text-purple-700 shrink-0" />
+                <div>
+                  <span className="font-bold">
+                    {doc.kind === 'of'
+                      ? 'Manoperă acasă · Mașină proprie'
+                      : 'Mașină proprie (Acasă)'}
+                  </span>
+                  <div className="text-[11px] text-purple-700 font-medium">
+                    Lucrare / document pentru mașinile proprii · Separă valoarea de încasările de la clienți
+                  </div>
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-purple-200/80 text-purple-900 shrink-0">
+                ACASĂ (MAȘINA MEA)
+              </span>
+            </div>
+          )}
+
+          {/* Fără costuri banner */}
+          {activeFree && (
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-sky-50 border border-sky-200 rounded-lg text-sky-900 text-xs">
+              <div className="flex items-center gap-2.5">
+                <Gift className="w-4 h-4 text-sky-700 shrink-0" />
+                <div>
+                  <span className="font-bold">
+                    {doc.kind === 'co'
+                      ? 'Constatare fără costuri (Gratis)'
+                      : 'Lucrare fără costuri (Gratis)'}
+                  </span>
+                  <div className="text-[11px] text-sky-700 font-medium">
+                    Document neîncasat · Contorizat separat de încasările atelierului
+                  </div>
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded text-[11px] font-bold font-mono bg-sky-200/80 text-sky-900 shrink-0">
+                FĂRĂ COSTURI
+              </span>
+            </div>
+          )}
           <div className="flex items-start justify-between gap-6 border-b-2 border-[#F59E0B] pb-5">
             <div className="flex items-center gap-3.5">
               <DmyGarageLogo size="lg" />

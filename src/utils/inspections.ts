@@ -74,7 +74,7 @@ export function getVehiclePaidInspections(
 
   savedOffers
     .filter((o) => {
-      if (o.d.kind !== 'co' || !o.d.paid) return false;
+      if (o.d.kind !== 'co' || !o.d.paid || o.freeNoCost || o.d.freeNoCost) return false;
       const plateMatch = p && normalizePlateOrVin(o.d.plate) === p;
       const vinMatch = v && normalizePlateOrVin(o.d.vin) === v;
       const carMatch = Boolean(activeCarId && o.carId && o.carId === activeCarId);

@@ -43,6 +43,23 @@ html[data-theme="steel"] {
   --dmy-glow-2: rgba(245, 158, 11, 0.1);
 }
 
+html[data-theme="offroad"] {
+  --dmy-bg: #121610;
+  --dmy-sidebar: rgba(11, 15, 9, 0.75);
+  --dmy-card: rgba(28, 36, 25, 0.78);
+  --dmy-inset: rgba(14, 19, 11, 0.72);
+  --dmy-glow-1: rgba(34, 197, 94, 0.15);
+  --dmy-glow-2: rgba(245, 158, 11, 0.12);
+}
+
+html[data-theme="offroad"] aside,
+html[data-theme="offroad"] header,
+html[data-theme="offroad"] section,
+html[data-theme="offroad"] div[class*="bg-[var(--dmy-card)]"],
+html[data-theme="offroad"] div[class*="bg-[var(--dmy-inset)]"] {
+  backdrop-filter: blur(8px);
+}
+
 @layer base {
   html {
     font-family: var(--font-sans);
@@ -76,6 +93,16 @@ html[data-theme="steel"] {
     linear-gradient(to right, rgba(255, 255, 255, 0.015) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+  transition: background 0.3s ease;
+}
+
+html[data-theme="offroad"] .dmy-ambient-canvas {
+  background-image:
+    linear-gradient(to bottom, rgba(10, 14, 8, 0.40), rgba(10, 14, 8, 0.60)),
+    url('/assets/aistudio/image_7d49cffe_7edf8e4d.jpg');
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
 }
 
 .dmy-perf-card {

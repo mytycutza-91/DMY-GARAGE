@@ -17,6 +17,8 @@ interface TimelineBucket {
   fullLabel: string;
   acceptedH: number;
   pendingH: number;
+  acasaH: number;
+  freeH: number;
   electricH: number;
   jobsCount: number;
   revenue: number;
@@ -29,6 +31,8 @@ interface BreakdownBucket {
   sublabel?: string;
   acceptedH: number;
   pendingH: number;
+  acasaH: number;
+  freeH: number;
   jobsCount: number;
 }
 
@@ -90,11 +94,19 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
   const totals = useMemo(() => {
     let acceptedH = 0;
     let pendingH = 0;
+    let acasaH = 0;
+    let freeH = 0;
     let electricH = 0;
 
     for (const o of laborOffers) {
       const { totalH, elecH } = getOfferHours(o);
-      if (o.acc) {
+      const isAcasa = Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      const isFree = !isAcasa && Boolean(o.freeNoCost || o.d.freeNoCost);
+      if (isAcasa) {
+        acasaH += totalH;
+      } else if (isFree) {
+        freeH += totalH;
+      } else if (o.acc) {
         acceptedH += totalH;
         electricH += elecH;
       } else {
@@ -105,8 +117,10 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
     return {
       acceptedH,
       pendingH,
+      acasaH,
+      freeH,
       electricH,
-      totalH: acceptedH + pendingH,
+      totalH: acceptedH + pendingH + acasaH + freeH,
     };
   }, [laborOffers]);
 
@@ -147,19 +161,27 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
         : new Date(y, m, day).getTime();
 
       const { totalH, elecH } = getOfferHours(o);
+      const isAcasa = Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      const isFree = !isAcasa && Boolean(o.freeNoCost || o.d.freeNoCost);
       const cur = map.get(key) || {
         key,
         label,
         fullLabel,
         acceptedH: 0,
         pendingH: 0,
+        acasaH: 0,
+        freeH: 0,
         electricH: 0,
         jobsCount: 0,
         revenue: 0,
         sortTs,
       };
 
-      if (o.acc) {
+      if (isAcasa) {
+        cur.acasaH += totalH;
+      } else if (isFree) {
+        cur.freeH += totalH;
+      } else if (o.acc) {
         cur.acceptedH += totalH;
         cur.revenue += toNum(o.d.t?.tot);
       } else {
@@ -184,6 +206,8 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
       const model = (o.d.bm || o.d.car || 'Vehicul nespecificat').trim();
       const key = plate || model.toLowerCase();
       const { totalH } = getOfferHours(o);
+      const isAcasa = Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      const isFree = !isAcasa && Boolean(o.freeNoCost || o.d.freeNoCost);
 
       const cur = map.get(key) || {
         key,
@@ -191,22 +215,39 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
         sublabel: o.d.cli || undefined,
         acceptedH: 0,
         pendingH: 0,
+        acasaH: 0,
+        freeH: 0,
         jobsCount: 0,
       };
 
-      if (o.acc) cur.acceptedH += totalH;
+      if (isAcasa) cur.acasaH += totalH;
+      else if (isFree) cur.freeH += totalH;
+      else if (o.acc) cur.acceptedH += totalH;
       else cur.pendingH += totalH;
       cur.jobsCount += 1;
       map.set(key, cur);
     }
     return Array.from(map.values())
-      .sort((a, b) => b.acceptedH + b.pendingH - (a.acceptedH + a.pendingH))
+      .sort(
+        (a, b) =>
+          b.acceptedH +
+          b.pendingH +
+          b.acasaH +
+          b.freeH -
+          (a.acceptedH + a.pendingH + a.acasaH + a.freeH)
+      )
       .slice(0, 8);
   }, [laborOffers]);
 
   const workBuckets = useMemo<BreakdownBucket[]>(() => {
     const map = new Map<string, BreakdownBucket>();
-    const addWork = (label: string, h: number, acc: boolean) => {
+    const addWork = (
+      label: string,
+      h: number,
+      acc: boolean,
+      isAcasa: boolean,
+      isFree: boolean
+    ) => {
       if (h <= 0) return;
       const key = label.toLowerCase();
       const cur = map.get(key) || {
@@ -214,9 +255,13 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
         label,
         acceptedH: 0,
         pendingH: 0,
+        acasaH: 0,
+        freeH: 0,
         jobsCount: 0,
       };
-      if (acc) cur.acceptedH += h;
+      if (isAcasa) cur.acasaH += h;
+      else if (isFree) cur.freeH += h;
+      else if (acc) cur.acceptedH += h;
       else cur.pendingH += h;
       cur.jobsCount += 1;
       map.set(key, cur);
@@ -224,27 +269,36 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
 
     for (const o of laborOffers) {
       const acc = Boolean(o.acc);
+      const isAcasa = Boolean(o.unpaidPersonal || o.d.unpaidPersonal);
+      const isFree = !isAcasa && Boolean(o.freeNoCost || o.d.freeNoCost);
       (o.d.rows || []).forEach((r) => {
         const clean = r.n.replace(/\s*\([^)]*\)$/, '').trim() || 'Lucrare manoperă';
-        addWork(clean, toNum(r.h), acc);
+        addWork(clean, toNum(r.h), acc, isAcasa, isFree);
       });
       const comb = toNum(o.d.t?.comb);
-      if (comb > 0) addWork('Timp comun (roți / acces)', comb, acc);
+      if (comb > 0) addWork('Timp comun (roți / acces)', comb, acc, isAcasa, isFree);
       const xh = toNum(o.d.t?.xh);
-      if (xh > 0) addWork('Timp suplimentar', xh, acc);
+      if (xh > 0) addWork('Timp suplimentar', xh, acc, isAcasa, isFree);
       const eh = toNum(o.d.eh);
-      if (eh > 0) addWork('Manoperă electrică / diagnoză', eh, acc);
+      if (eh > 0) addWork('Manoperă electrică / diagnoză', eh, acc, isAcasa, isFree);
     }
 
     return Array.from(map.values())
-      .sort((a, b) => b.acceptedH + b.pendingH - (a.acceptedH + a.pendingH))
+      .sort(
+        (a, b) =>
+          b.acceptedH +
+          b.pendingH +
+          b.acasaH +
+          b.freeH -
+          (a.acceptedH + a.pendingH + a.acasaH + a.freeH)
+      )
       .slice(0, 8);
   }, [laborOffers]);
 
   const maxTimelineH = useMemo(() => {
     const rawMax = Math.max(
       1,
-      ...buckets.map((b) => b.acceptedH + b.pendingH)
+      ...buckets.map((b) => b.acceptedH + b.pendingH + b.acasaH + b.freeH)
     );
     return Math.ceil(rawMax);
   }, [buckets]);
@@ -257,7 +311,7 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
   const activeList = mode === 'cars' ? carBuckets : workBuckets;
   const maxListH = Math.max(
     0.5,
-    ...activeList.map((b) => b.acceptedH + b.pendingH)
+    ...activeList.map((b) => b.acceptedH + b.pendingH + b.acasaH + b.freeH)
   );
 
   return (
@@ -293,6 +347,28 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
                 </strong>
               </span>
             </span>
+            {totals.acasaH > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-purple-500 inline-block" />
+                <span>
+                  Manoperă acasă:{' '}
+                  <strong className="font-mono text-purple-300">
+                    {formatHoursMinutes(totals.acasaH)}
+                  </strong>
+                </span>
+              </span>
+            )}
+            {totals.freeH > 0 && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" />
+                <span>
+                  Fără costuri:{' '}
+                  <strong className="font-mono text-sky-300">
+                    {formatHoursMinutes(totals.freeH)}
+                  </strong>
+                </span>
+              </span>
+            )}
             {totals.electricH > 0 && (
               <span className="text-zinc-400">
                 (incl.{' '}
@@ -382,10 +458,12 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
                 )}
 
                 {buckets.map((b) => {
-                  const total = b.acceptedH + b.pendingH;
+                  const total = b.acceptedH + b.pendingH + b.acasaH + b.freeH;
                   const totalPct = Math.min(100, (total / maxTimelineH) * 100);
                   const accPctOfTotal = total > 0 ? (b.acceptedH / total) * 100 : 0;
                   const pendPctOfTotal = total > 0 ? (b.pendingH / total) * 100 : 0;
+                  const acasaPctOfTotal = total > 0 ? (b.acasaH / total) * 100 : 0;
+                  const freePctOfTotal = total > 0 ? (b.freeH / total) * 100 : 0;
                   const isSelected = selectedBucket?.key === b.key;
 
                   return (
@@ -412,6 +490,20 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
                             : 'ring-1 ring-white/10 group-hover:ring-[#F59E0B]/70'
                         }`}
                       >
+                        {b.freeH > 0 && (
+                          <div
+                            style={{ height: `${freePctOfTotal}%` }}
+                            className="w-full bg-sky-500"
+                            title={`Fără costuri: ${formatHoursMinutes(b.freeH)}`}
+                          />
+                        )}
+                        {b.acasaH > 0 && (
+                          <div
+                            style={{ height: `${acasaPctOfTotal}%` }}
+                            className="w-full bg-purple-500"
+                            title={`Manoperă acasă: ${formatHoursMinutes(b.acasaH)}`}
+                          />
+                        )}
                         {b.pendingH > 0 && (
                           <div
                             style={{ height: `${pendPctOfTotal}%` }}
@@ -473,6 +565,16 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
                     Așteptare: {formatHoursMinutes(selectedBucket.pendingH)}
                   </span>
                 )}
+                {selectedBucket.acasaH > 0 && (
+                  <span className="text-purple-300">
+                    Acasă: {formatHoursMinutes(selectedBucket.acasaH)}
+                  </span>
+                )}
+                {selectedBucket.freeH > 0 && (
+                  <span className="text-sky-300">
+                    Fără costuri: {formatHoursMinutes(selectedBucket.freeH)}
+                  </span>
+                )}
                 {selectedBucket.revenue > 0 && (
                   <span className="text-white font-semibold">
                     {selectedBucket.revenue.toLocaleString('ro-RO')} lei
@@ -486,9 +588,11 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
         /* Horizontal Breakdown (Cars or Works) */
         <div className="space-y-2.5">
           {activeList.map((row) => {
-            const total = row.acceptedH + row.pendingH;
+            const total = row.acceptedH + row.pendingH + row.acasaH + row.freeH;
             const accW = (row.acceptedH / maxListH) * 100;
             const pendW = (row.pendingH / maxListH) * 100;
+            const acasaW = (row.acasaH / maxListH) * 100;
+            const freeW = (row.freeH / maxListH) * 100;
 
             return (
               <div key={row.key} className="space-y-1">
@@ -519,6 +623,20 @@ export function WorkshopHoursChart({ offers, period }: WorkshopHoursChartProps) 
                       style={{ width: `${pendW}%` }}
                       className="h-full bg-[#F59E0B]"
                       title={`În așteptare: ${formatHoursMinutes(row.pendingH)}`}
+                    />
+                  )}
+                  {row.acasaH > 0 && (
+                    <div
+                      style={{ width: `${acasaW}%` }}
+                      className="h-full bg-purple-500"
+                      title={`Manoperă acasă: ${formatHoursMinutes(row.acasaH)}`}
+                    />
+                  )}
+                  {row.freeH > 0 && (
+                    <div
+                      style={{ width: `${freeW}%` }}
+                      className="h-full bg-sky-500"
+                      title={`Fără costuri: ${formatHoursMinutes(row.freeH)}`}
                     />
                   )}
                 </div>
